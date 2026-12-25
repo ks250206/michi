@@ -1,0 +1,42 @@
+name: michi compatibility
+on:
+  pull_request:
+  push:
+    branches: [main, feat/michi-router]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: michi
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ks250206/shiki-lang
+          ref: 4d892c64ae40366c19cd5c21cc58d3c4c1bbcf28
+          path: shiki
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build pinned Shiki CLI
+        working-directory: shiki
+        run: |
+          cargo build --locked -p shiki-cli --bin shiki
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - name: Check API, consumers, HTTP, WebSocket, SSG and generated clients
+        working-directory: michi
+        run: |
+          python3 -m pip install openapi-spec-validator==0.9.0
+          npm install --prefix "$RUNNER_TEMP/tools" typescript@5.9.3
+          export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          scripts/ci.sh
