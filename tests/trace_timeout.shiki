@@ -52,3 +52,21 @@ impl michi.BasicVerifier for No {
   let parent = michi.router().use_mw(short).group("", michi.router().use_mw(long).get("/slow", Echo {}))
   assert (await parent.fetch(http.get("/slow"))).status == 504
 }
+struct Pending { state: Mutex[String] }
+impl michi.Handler for Pending {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock } {
+    defer {
+      let _ = await Mutex.with(self.state, fn(s: String) { (s + "closed", ()) })
+    }
+    let _ = await Task.sleep(250)
+    let _ = await Mutex.with(self.state, fn(s: String) { (s + "late", ()) })
+    ctx.text(http.StatusOk, "late")
+  }
+}
+
+@test async fn deadline_cleanup() effects { Async, Clock, Network, Console } {
+  let state = (await Mutex.new("")).unwrap()
+  let app = michi.router().use_mw(michi.timeout(30, http.empty(504)).unwrap()).get("/", Pending { state })
+  assert (await app.fetch(http.get("/"))).status == 504
+  assert (await Mutex.with(state, fn(s: String) { (s, s) })).unwrap() == "closed"
+}
