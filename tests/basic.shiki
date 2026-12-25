@@ -6,7 +6,13 @@ struct Check {}
 impl michi.BasicVerifier for Check {
   async fn verify(self: Self, username: String, password: String) -> Result[Bool, michi.Error] effects { Async } {
     if username == "fault" {
-      return Err(michi.BadRequest(password))
+      return Err(michi.Internal(password))
+    }
+    if username == "busy" {
+      return Err(michi.HttpError(429, "Retry later"))
+    }
+    if username == "offline" {
+      return Err(michi.HttpError(503, "Unavailable"))
     }
     Ok(username == "太郎" && password == "合言葉:続き")
   }
@@ -39,6 +45,10 @@ fn basic(value: String) -> String {
     let res = await app.fetch(bad)
     assert res.status == 401 && res.body.is_empty()
     assert res.header_values("WWW-Authenticate") == ["Basic realm=\"team \\\"A\\\"\", charset=\"UTF-8\""]
+  }
+  for (name, status) in [("busy", 429), ("offline", 503)] {
+    let res = await app.fetch(req.with_header("authorization", basic(name + ":private")))
+    assert res.status == status && !bytes.from_utf8(res.body).unwrap().contains("private")
   }
   let fault = await app.fetch(req.with_header("authorization", basic("fault:private")))
   assert fault.status == 500 && bytes.from_utf8(fault.body) == Ok("Internal Server Error")

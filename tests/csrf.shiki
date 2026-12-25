@@ -56,3 +56,14 @@ impl michi.SyncHandler for Update {
     assert michi.csrf(bad).is_err()
   }
 }
+
+@test async fn websocket_origin() effects { Async, Clock, Network, Console } {
+  let origin = "https://shop.example"
+  let app = michi.router().use_mw(michi.csrf(origin).unwrap()).get_sync("/", Update {})
+  let ws = http.get("/").with_header("Upgrade", "websocket").with_header("Cookie", "session=test")
+  let same = ws.with_header("Origin", origin)
+  assert (await app.fetch(same)).status == 201
+  for req in [ws, ws.with_header("Origin", "https://other.example"), same.with_header("Sec-Fetch-Site", "cross-site")] {
+    assert (await app.fetch(req.with_header("must-block", "yes"))).status == 403
+  }
+}

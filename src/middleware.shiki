@@ -3,6 +3,8 @@ module middleware
 import context.{Context, Error, Internal, HttpError, Unauthorized}
 import router.{Middleware}
 import std.http
+import std.ip
+import host
 import tracing.{trace_id}
 
 pub struct Cors {
@@ -69,26 +71,58 @@ impl Middleware for Logger {
 
 // Fixed windows, with a bounded map shared by all worker lanes. Only the
 // transport peer is trusted. No client-controlled proxy headers are read.
+struct Buckets {
+  window: Int,
+  sequence: Int = 0,
+  counts: Map[String, (Int, Int)] = Map.new(),
+  order: Map[Int, String] = Map.new(),
+}
+
 pub struct RateLimit {
-  state: Mutex[(Int, Map[String, Int])],
+  state: Mutex[Buckets],
   max_requests: Int,
   window_ms: Int,
+  capacity: Int,
 }
 
 pub async fn rate_limit(max_requests: Int, window_ms: Int) -> Result[RateLimit, String] effects { Async } {
-  if max_requests < 1 || window_ms < 1 {
-    return Err("invalid rate limit")
-  }
-  let counts: Map[String, Int] = Map.new()
-  let state = await Mutex.new((-1, counts))?
-  Ok(RateLimit { state, max_requests, window_ms })
+  await rate_limit_with_capacity(max_requests, window_ms, 256)
 }
 
-fn peer_ip(addr: String) -> String {
-  if addr.starts_with("[") {
-    return addr.split("]")[0] + "]"
+pub async fn rate_limit_with_capacity(max_requests: Int, window_ms: Int, capacity: Int) -> Result[RateLimit, String] effects { Async } {
+  if max_requests < 1 || window_ms < 1 || capacity < 1 {
+    return Err("invalid rate limit")
   }
-  addr.split(":")[0]
+  let state = await Mutex.new(Buckets { window: -1, .. })?
+  Ok(RateLimit { state, max_requests, window_ms, capacity })
+}
+
+fn peer_ip(addr: String) -> Result[String, String] {
+  // A bare IPv6 address never has an implicit port.
+  if !addr.starts_with("[") && addr.split(":").len() > 2 {
+    let parsed = ip.parse_v6(addr)?
+    return Ok("[" + parsed.to_expanded_string() + "]")
+  }
+  host.request(http.get("/").with_header("host", addr))
+}
+
+fn admit(state: Buckets, peer: String, now: Int, limit: Int, capacity: Int) -> (Buckets, Bool) {
+  let mut next = if now > state.window { Buckets { window: now, .. } } else { state }
+  let mut count = 0
+  if let Some(entry) = next.counts.get(peer) {
+    count = entry.0
+    next.order = next.order.remove(entry.1)
+  } else if next.counts.len() >= capacity {
+    let (oldest, key) = next.order.min().unwrap()
+    next.order = next.order.remove(oldest)
+    next.counts = next.counts.remove(key)
+  }
+  next.sequence += 1
+  next.order = next.order.insert(next.sequence, peer)
+  let allowed = count < limit
+  if allowed { count += 1 }
+  next.counts = next.counts.insert(peer, (count, next.sequence))
+  (next, allowed)
 }
 
 impl Middleware for RateLimit {
@@ -97,7 +131,7 @@ impl Middleware for RateLimit {
     let Some(addr) = ctx.remote_addr else {
       return Err(Internal("missing peer address"))
     }
-    let ip = peer_ip(addr)
+    let peer = peer_ip(addr).ok().ok_or(Internal("invalid peer address"))?
     let now = match await Clock.monotonic_nanos() {
       Ok(n) => n / 1000000 / self.window_ms,
       Err(message) => {
@@ -105,14 +139,9 @@ impl Middleware for RateLimit {
       },
     }
     let limit = self.max_requests
-    let admitted = await Mutex.with(self.state, fn(state: (Int, Map[String, Int])) {
-      let counts = if now > state.0 { Map.new() } else { state.1 }
-      let count = counts.get(ip).unwrap_or(0)
-      if count >= limit || (count == 0 && counts.len() >= 256) {
-        (state, false)
-      } else {
-        ((now.max(state.0), counts.insert(ip, count + 1)), true)
-      }
+    let capacity = self.capacity
+    let admitted = await Mutex.with(self.state, fn(state: Buckets) {
+      admit(state, peer, now, limit, capacity)
     })
     match admitted {
       Ok(true) => Ok(None),

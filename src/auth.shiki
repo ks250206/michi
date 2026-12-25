@@ -122,14 +122,8 @@ impl Middleware for BasicAuth {
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Network, Clock } {
     if let Some((username, password)) = credentials(ctx.req) {
       let verifier = self.verifier
-      match await verifier.verify(username, password) {
-        Ok(true) => {
-          return Ok(None)
-        },
-        Ok(false) => (),
-        Err(_) => {
-          return Err(Internal("Basic verification failed"))
-        },
+      if await verifier.verify(username, password)? {
+        return Ok(None)
       }
     }
     Ok(Some(http.empty(401).with_header("www-authenticate", self.challenge)))

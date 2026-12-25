@@ -25,7 +25,7 @@ impl Middleware for Csrf {
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
     // Check every content type, including absent or ambiguous Content-Type.
     let req = ctx.req
-    if ["GET", "HEAD", "OPTIONS"].contains(req.method) {
+    if ["GET", "HEAD", "OPTIONS"].contains(req.method) && req.header("upgrade").is_none() {
       return Ok(None)
     }
     let origins = req.header_values("origin")
