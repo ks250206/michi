@@ -17,6 +17,7 @@ until curl -s -o /dev/null --max-time 2 "http://$addr/health"; do
   test "$i" -lt 100
   sleep 0.1
 done
+test "$(curl -fsS --max-time 5 "http://$addr/hello?name=ignored")" = "Hello, world"
 test "$(curl -fsS --max-time 5 "http://$addr/hello/michi")" = "Hello, michi"
 test "$(curl -sS -o /dev/null --max-time 5 -w '%{http_code}' "http://$addr/missing")" = 404
 echo "michi on ${1:-wasmtime} OK"

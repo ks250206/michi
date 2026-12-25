@@ -36,14 +36,15 @@ struct Hello {}
 
 impl michi.Handler for Hello {
   async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
-    let name = ctx.param("name")?
+    let name = ctx.param_opt("name").unwrap_or("world")
     ctx.text(http.StatusOk, "Hello, " + name)
   }
 }
 
 @test async fn hello() effects { Async, Network, Clock, Console } {
-  let app = michi.router().get("/hello/:name", Hello {})
+  let app = michi.router().get("/hello/:name?", Hello {})
   assert app.check().is_ok()
+  assert (await app.fetch(http.get("/hello"))).status == 200
   let res = await app.fetch(http.get("/hello/michi"))
   assert res.status == 200
 }
@@ -53,6 +54,8 @@ Shiki では非同期関数型をフィールドに保存できません。各�
 
 - `get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`any` と各 `*_sync`、任意のメソッド用の `on` を提供します。
 - セグメントごとに静的パス、`:name`、末尾の `*path` の順に探索し、パス確定後にメソッドを選びます。末尾のスラッシュは区別します。パスを分割してから一度だけデコードし、不正なエスケープと区切り文字の混入は 400 で拒否します。
+- 末尾の `:id?` は省略できます。`/posts/:id?` は `/posts` と `/posts/42` に一致し、`/posts/` には一致しません。`ctx.param_opt("id")` は省略時に `None`、指定時に `Some("42")` を返します。`ctx.param("id")` は省略時に従来どおりエラーになります。
+- 省略可能なルートは両方のパスを登録するため、同じメソッドの `/posts` や `/posts/:slug` と併用すると登録順にかかわらず重複エラーになります。`/posts/new` は併用でき、静的パスが優先されます。
 - 同じメソッドで `/:id` と `/:name` を重ねるなどの登録エラーは `app.check()` で取得できます。サーバーは受付前に検査します。無効なルーターの `fetch` は 500 を返します。
 - 未登録パスは 404、メソッドが合わない場合はソート済みの Allow ヘッダー付き 405 です。GET から HEAD を補い、HEAD の本文を除きます。未登録の OPTIONS には Allow 付き 204 を返します。
 - `group(prefix, sub)` と `nest` は子の `/` を prefix 自身に割り当てます。`use_mw` はそのルーター全体に適用されます。before は外から内、after は内から外へ進みます。途中で応答やエラーを返すと、その手前まで通過した層の after が実行されます。

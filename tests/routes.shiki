@@ -98,3 +98,45 @@ fn app() -> michi.Router {
   assert opts.max_h2_streams == Some(24)
   assert opts.response_timeout_ms == Some(20000)
 }
+
+struct Posts {}
+
+impl michi.SyncHandler for Posts {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, ctx.param_opt("id").unwrap_or("list"))
+  }
+}
+
+@test async fn optional_tail() effects { Async, Clock, Network, Console } {
+  let api = michi.router().get_sync("/posts/:id?", Posts {}).get_sync("/posts/new", Health {})
+  assert api.check().is_ok()
+  let list = await api.fetch(http.get("/posts?id=42"))
+  assert bytes.from_utf8(list.body) == Ok("list")
+  let detail = await api.fetch(http.get("/posts/42?sort=asc"))
+  assert bytes.from_utf8(detail.body) == Ok("42")
+  let literal = await api.fetch(http.get("/posts/new"))
+  assert bytes.from_utf8(literal.body) == Ok("ok")
+  assert (await api.fetch(http.get("/posts/"))).status == 404
+  assert (await api.fetch(http.get("/posts/42/"))).status == 404
+  assert (await api.fetch(http.get("/posts/42/more"))).status == 404
+  for path in ["/posts", "/posts/42"] {
+    let head = await api.fetch(http.request("HEAD", path))
+    assert head.status == 200 && head.body.is_empty()
+    let rejected = await api.fetch(http.post(path))
+    assert rejected.status == 405 && rejected.header("allow") == Some("GET, HEAD")
+  }
+}
+
+@test fn optional_conflicts() {
+  let optional = michi.router().get_sync("/posts/:id?", Posts {})
+  assert optional.check().is_ok()
+  for path in ["/posts", "/posts/:slug", "/posts/:key?"] {
+    assert optional.get_sync(path, Health {}).check().is_err()
+    let explicit = michi.router().get_sync(path, Health {})
+    assert explicit.get_sync("/posts/:id?", Posts {}).check().is_err()
+    assert optional.post_sync(path, Health {}).check().is_ok()
+  }
+  for path in ["/:id?/edit", "/:id?/:other?", "/:id/:id?", "/:?", "/:id??", "/posts?", "/posts?sort=asc", "/*path?"] {
+    assert michi.router().get_sync(path, Health {}).check().is_err()
+  }
+}

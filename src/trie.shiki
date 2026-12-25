@@ -18,6 +18,23 @@ fn key(node: Int, segment: String) -> String {
 }
 
 pub fn insert(tree: Trie, method: String, path: String, index: Int) -> Result[Trie, String] {
+  if !path.ends_with("?") {
+    return insert_required(tree, method, path, index)
+  }
+  // Both terminals point to the same entry. Reuse normal duplicate checks
+  // for each shape and publish the new tree only if both inserts succeed.
+  let required = path.substring(0, path.len() - 1).unwrap_or("")
+  let parts = required.split("/")
+  let last = parts.len() - 1
+  if last < 1 || !parts[last].starts_with(":") {
+    return Err("invalid optional capture: " + path)
+  }
+  let present = insert_required(tree, method, required, index)?
+  let omitted = if last == 1 { "/" } else { parts.slice(0, last).unwrap_or([]).join("/") }
+  insert_required(present, method, omitted, index)
+}
+
+fn insert_required(tree: Trie, method: String, path: String, index: Int) -> Result[Trie, String] {
   if !path.starts_with("/") || path.contains("?") || path.contains("#") || method.is_empty() {
     return Err("invalid route: " + method + " " + path)
   }
@@ -93,7 +110,12 @@ pub fn captures(pattern: String, parts: Array[String]) -> Array[(String, String)
   let mut out: Array[(String, String)] = []
   let labels = pattern.split("/")
   for i in 1..<labels.len() {
-    let label = labels[i]
+    let mut label = labels[i]
+    if label.ends_with("?") {
+      // A root request "/" splits into two empty segments.
+      if i >= parts.len() || parts[i].is_empty() { break }
+      label = label.substring(0, label.len() - 1).unwrap_or("")
+    }
     if label.starts_with(":") || label.starts_with("*") {
       let value = if label.starts_with("*") { parts.slice(i, parts.len()).unwrap_or([]).join("/") } else { parts[i] }
       out = out.push((label.substring(1, label.len()).unwrap_or(""), value))

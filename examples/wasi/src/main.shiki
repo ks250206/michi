@@ -6,13 +6,13 @@ enum Page { Hello }
 async fn dispatch(page: Page, ctx: table.Context) -> Result[http.Response, table.Error] effects { Async } {
   match page {
     Hello => {
-      let name = ctx.param("name")?
+      let name = ctx.param_opt("name").unwrap_or("world")
       ctx.text(http.StatusOk, "Hello, " + name)
     },
   }
 }
 
 pub async fn handle(req: http.Request) -> Result[http.Response, String] effects { Async } {
-  let routes = table.routes[Page]().on("GET", "/hello/:name", Hello)
+  let routes = table.routes[Page]().on("GET", "/hello/:name?", Hello)
   Ok(await table.fetch(routes, req, None, dispatch))
 }

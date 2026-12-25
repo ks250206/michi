@@ -69,8 +69,12 @@ pub struct Context {
 }
 
 impl Context {
+  pub fn param_opt(self: Self, name: String) -> Option[String] {
+    find(self.params, name)
+  }
+
   pub fn param(self: Self, name: String) -> Result[String, Error] {
-    match find(self.params, name) {
+    match self.param_opt(name) {
       Some(value) => Ok(value),
       None => Err(BadRequest("missing parameter " + name)),
     }
