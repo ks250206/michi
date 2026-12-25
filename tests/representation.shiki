@@ -1,0 +1,49 @@
+import michi
+import std.http
+import std.compress
+
+struct Body {}
+impl michi.SyncHandler for Body {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let res = ctx.text(http.StatusOk, "hello")?.with_header("vary", "Origin").with_header("content-length", "5")
+    match ctx.req.path {
+      "/tag" => Ok(res.with_header("etag", "\"mine\"")),
+      "/sse" => Ok(http.Response { headers: [("content-type", "text/event-stream")], ..res }),
+      "/empty" => Ok(http.empty(204)),
+      "/encoded" => Ok(res.with_header("content-encoding", "br")),
+      "/private" => Ok(res.with_header("cache-control", "private")),
+      _ => Ok(res),
+    }
+  }
+}
+
+@test async fn representation_variants() effects { Async, Clock, Network, Console } {
+  let app = michi.router().use_mw(michi.etag()).use_mw(michi.Compression { min_bytes: 1, .. }).get_sync("/*file", Body {})
+  let req = http.get("/text").with_header("accept-encoding", "br, gzip;q=0.8")
+  let res = await app.fetch(req)
+  assert res.header("content-encoding") == Some("gzip")
+  assert compress.gunzip_text(res.body).unwrap() == "hello"
+  assert res.header_values("content-length") == [res.body.len().to_string()]
+  assert res.header_values("vary") == ["Origin", "Accept-Encoding"]
+  let tag = res.header("etag").unwrap()
+  for condition in ["*", "\"other\", W/" + tag] {
+    let cached = await app.fetch(req.with_header("if-none-match", condition))
+    assert cached.status == 304 && cached.body.is_empty() && cached.header("etag") == Some(tag)
+    assert cached.header("content-length").is_none() && cached.header("vary").is_some()
+  }
+  assert (await app.fetch(req.with_header("if-none-match", "\"other\""))).status == 200
+  let head = await app.fetch(http.Request { method: "HEAD", ..req })
+  assert head.body.is_empty() && head.header("etag") == Some(tag)
+  for path in ["/private", "/empty", "/sse", "/encoded"] {
+    let skipped = await app.fetch(http.Request { path, ..req })
+    assert skipped.header("content-encoding") != Some("gzip")
+  }
+  for value in ["br", "*;q=1,gzip;q=0", "gzip;q=0.1, identity;q=0.9", "gzip;q=bad"] {
+    let plain = await app.fetch(http.get("/text").with_header("accept-encoding", value))
+    assert plain.header("content-encoding").is_none() && plain.header("etag") != Some(tag)
+  }
+  assert (await app.fetch(req.with_header("authorization", "test"))).header("content-encoding").is_none()
+  assert (await app.fetch(http.Request { path: "/tag", ..req })).header("etag") == Some("W/\"mine\"")
+  let small = michi.router().use_mw(michi.gzip()).get_sync("/text", Body {})
+  assert (await small.fetch(req)).header("content-encoding").is_none()
+}
