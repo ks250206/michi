@@ -1,0 +1,91 @@
+module security
+
+import std.http
+import std.url
+import host
+import context.{Context, Error, Forbidden}
+import router.{Middleware}
+
+pub struct Csrf {
+  origin: String,
+}
+
+// Pin the public origin at startup. A reverse proxy does not need to
+// preserve Host, and untrusted forwarding headers never affect this check.
+pub fn csrf(origin: String) -> Result[Csrf, String] {
+  let parsed = url.parse(origin)?
+  if (parsed.scheme != "https" && parsed.scheme != "http") || parsed.origin() != origin || host.registration(parsed.host).is_err() {
+    return Err("expected a canonical HTTP(S) origin")
+  }
+  Ok(Csrf { origin })
+}
+
+impl Middleware for Csrf {
+  fn label(self: Self) -> String { "Csrf" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
+    // Check every content type, including absent or ambiguous Content-Type.
+    let req = ctx.req
+    if ["GET", "HEAD", "OPTIONS"].contains(req.method) && req.header("upgrade").is_none() {
+      return Ok(None)
+    }
+    let origins = req.header_values("origin")
+    let sites = req.header_values("sec-fetch-site")
+    if origins != [self.origin] || (!sites.is_empty() && sites != ["same-origin"]) {
+      return Err(Forbidden("Forbidden"))
+    }
+    Ok(None)
+  }
+}
+
+pub struct SecureHeadersOptions {
+  pub content_type_options: Option[String] = Some("nosniff"),
+  pub frame_options: Option[String] = Some("DENY"),
+  pub referrer_policy: Option[String] = Some("strict-origin-when-cross-origin"),
+  pub content_security_policy: Option[String] = None,
+  pub strict_transport_security: Option[String] = None,
+}
+
+pub struct SecureHeaders {
+  fields: Array[(String, String)],
+}
+
+pub fn secure_headers() -> SecureHeaders {
+  secure_headers_with(SecureHeadersOptions { .. }).unwrap()
+}
+
+pub fn secure_headers_with(opts: SecureHeadersOptions) -> Result[SecureHeaders, String] {
+  let mut fields: Array[(String, String)] = []
+  for (name, setting) in [
+    ("x-content-type-options", opts.content_type_options),
+    ("x-frame-options", opts.frame_options),
+    ("referrer-policy", opts.referrer_policy),
+    ("content-security-policy", opts.content_security_policy),
+    ("strict-transport-security", opts.strict_transport_security),
+  ] {
+    if let Some(value) = setting {
+      if value.trim().is_empty() {
+        return Err("empty " + name)
+      }
+      for c in value.chars() {
+        if c.to_int() < 32 || c.to_int() > 126 {
+          return Err("invalid " + name)
+        }
+      }
+      fields = fields.push((name, value))
+    }
+  }
+  Ok(SecureHeaders { fields })
+}
+
+impl Middleware for SecureHeaders {
+  fn label(self: Self) -> String { "SecureHeaders" }
+  async fn after(self: Self, _ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    let mut reply = res
+    for (name, value) in self.fields {
+      if reply.header(name).is_none() {
+        reply = reply.with_header(name, value)
+      }
+    }
+    reply
+  }
+}

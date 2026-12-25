@@ -1,0 +1,69 @@
+import michi
+import std.http
+
+struct Update {}
+impl michi.SyncHandler for Update {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    assert ctx.header("must-block").is_none()
+    ctx.empty(http.StatusCreated)
+  }
+}
+
+@test async fn csrf_origin_and_fetch_metadata() effects { Async, Clock, Network, Console } {
+  let site = "https://shop.example"
+  let guard = michi.csrf(site).unwrap()
+  let app = michi.router().use_mw(guard).any_sync("/checkout", Update {})
+  let base = http.post("/checkout").with_header("cookie", "session=test").with_header("content-type", "application/x-www-form-urlencoded")
+  let same = base.with_header("Origin", site)
+  let form = same.with_header("Sec-Fetch-Site", "same-origin")
+  assert (await app.fetch(form)).status == 201
+  assert (await app.fetch(same)).status == 201
+  assert (await app.fetch(form.with_header("host", "backend:8080"))).status == 201
+  for req in [
+    base, base.with_header("sec-fetch-site", "same-origin"),
+    base.with_header("origin", "null"),
+    base.with_header("origin", "https://other.example"),
+    base.with_header("origin", "https://shop.example.evil").with_header("sec-fetch-site", "same-origin"),
+    base.with_header("origin", "https://other.example").with_header("x-forwarded-host", "other.example"),
+    same.with_header("sec-fetch-site", "same-site"), same.with_header("sec-fetch-site", "cross-site"),
+    same.with_header("sec-fetch-site", "none"), form.with_header("origin", site),
+    form.with_header("sec-fetch-site", "same-origin"),
+  ] {
+    assert (await app.fetch(req.with_header("must-block", "yes"))).status == 403
+  }
+}
+
+@test async fn csrf_methods_and_cors() effects { Async, Clock, Network, Console } {
+  let site = "https://shop.example:8443"
+  let guard = michi.csrf(site).unwrap()
+  let app = michi.router().use_mw(guard).any_sync("/", Update {})
+  for method in ["PUT", "PATCH", "POST", "DELETE", "CUSTOM"] {
+    let req = http.request(method, "/")
+    assert (await app.fetch(req)).status == 403
+    assert (await app.fetch(req.with_header("origin", site))).status == 201
+    for content in ["application/json", "text/plain", "multipart/form-data"] {
+      assert (await app.fetch(req.with_header("content-type", content))).status == 403
+    }
+  }
+  for method in ["GET", "HEAD", "OPTIONS"] {
+    assert (await app.fetch(http.request(method, "/"))).status == 201
+  }
+  let routes = michi.router().on_sync_with("POST", "/", [guard, michi.cors(http.cors_options(site))], Update {})
+  let preflight = http.request("OPTIONS", "/").with_header("origin", site).with_header("access-control-request-method", "POST")
+  let res = await routes.fetch(preflight)
+  assert res.status == 204 && res.header("access-control-allow-origin") == Some(site)
+  for bad in ["*", "null", "file://local", "https://user@shop.example", "https://shop.example/", "https://shop.example:443", "https://shop.example?q=1"] {
+    assert michi.csrf(bad).is_err()
+  }
+}
+
+@test async fn websocket_origin() effects { Async, Clock, Network, Console } {
+  let origin = "https://shop.example"
+  let app = michi.router().use_mw(michi.csrf(origin).unwrap()).get_sync("/", Update {})
+  let ws = http.get("/").with_header("Upgrade", "websocket").with_header("Cookie", "session=test")
+  let same = ws.with_header("Origin", origin)
+  assert (await app.fetch(same)).status == 201
+  for req in [ws, ws.with_header("Origin", "https://other.example"), same.with_header("Sec-Fetch-Site", "cross-site")] {
+    assert (await app.fetch(req.with_header("must-block", "yes"))).status == 403
+  }
+}

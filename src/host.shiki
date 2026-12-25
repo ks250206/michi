@@ -1,0 +1,94 @@
+module host
+
+import std.http
+import std.ip
+
+// Only DNS labels and bracketed IPv6 literals are route keys. Never parse
+// userinfo, paths, escapes or forwarded values as part of a hostname.
+fn normalize(raw: String) -> Result[String, String] {
+  if raw.starts_with("[") && raw.ends_with("]") {
+    let inner = raw.substring(1, raw.len() - 1).unwrap_or("")
+    if inner != inner.trim() {
+      return Err("invalid IPv6 host")
+    }
+    let address = ip.parse_v6(inner)?
+    return Ok("[" + address.to_expanded_string() + "]")
+  }
+  let name = if raw.ends_with(".") { raw.substring(0, raw.len() - 1).unwrap_or("") } else { raw }
+  if name.is_empty() || name.byte_len() > 253 {
+    return Err("invalid host length")
+  }
+  for label in name.split(".") {
+    if label.is_empty() || label.byte_len() > 63 || label.starts_with("-") || label.ends_with("-") {
+      return Err("invalid host label")
+    }
+    for c in label.chars() {
+      if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+        return Err("invalid host character")
+      }
+    }
+  }
+  Ok(name.to_lower())
+}
+
+pub fn registration(name: String) -> Result[String, String] {
+  if name.byte_len() > 254 {
+    return Err("invalid host length")
+  }
+  normalize(name)
+}
+
+// Retain the port until Host and :authority have been compared.
+fn parse(value: String) -> Result[(String, Option[Int]), String] {
+  if value.byte_len() > 260 {
+    return Err("invalid authority length")
+  }
+  let mut name = value
+  let mut suffix = ""
+  if value.starts_with("[") {
+    let (inner, rest) = value.split_once("]").ok_or("unterminated IPv6 host")?
+    name = inner + "]"
+    suffix = rest
+  } else if let Some(pair) = value.split_once(":") {
+    name = pair.0
+    suffix = ":" + pair.1
+  }
+  let key = normalize(name)?
+  if suffix.is_empty() {
+    return Ok((key, None))
+  }
+  if !suffix.starts_with(":") || suffix.len() < 2 || suffix.len() > 6 {
+    return Err("invalid host port")
+  }
+  let digits = suffix.substring(1, suffix.len()).unwrap_or("")
+  for c in digits.chars() {
+    if c < '0' || c > '9' {
+      return Err("invalid host port")
+    }
+  }
+  let port = digits.to_int().ok_or("invalid host port")?
+  if port < 1 || port > 65535 {
+    return Err("invalid host port")
+  }
+  Ok((key, Some(port)))
+}
+
+pub fn request(req: http.Request) -> Result[String, String] {
+  let hosts = req.header_values("host")
+  let authorities = req.header_values(":authority")
+  if hosts.len() > 1 || authorities.len() > 1 {
+    return Err("duplicate authority")
+  }
+  if hosts.is_empty() && authorities.is_empty() {
+    return Err("missing authority")
+  }
+  let primary = if authorities.is_empty() { hosts[0] } else { authorities[0] }
+  let parsed = parse(primary)?
+  if !hosts.is_empty() && !authorities.is_empty() {
+    let other = parse(hosts[0])?
+    if parsed.0 != other.0 || parsed.1 != other.1 {
+      return Err("conflicting authorities")
+    }
+  }
+  Ok(parsed.0)
+}

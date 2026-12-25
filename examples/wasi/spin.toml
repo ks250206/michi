@@ -1,0 +1,16 @@
+spin_manifest_version = 2
+
+[application]
+name = "michi"
+version = "0.1.0"
+
+[[trigger.http]]
+route = "/..."
+component = "api"
+
+[component.api]
+source = "handler.wasm"
+allowed_outbound_hosts = []
+
+[component.api.build]
+command = "shiki build --target wasip2 -o handler.wasm"

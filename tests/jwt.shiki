@@ -1,0 +1,55 @@
+import michi
+import std.jwt
+import std.serde
+import std.http
+import std.bytes
+
+struct Account {}
+impl michi.SyncHandler for Account {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let Some(claims) = michi.verified_claims(ctx)? else {
+      return ctx.empty(http.StatusForbidden)
+    }
+    assert claims.extra == [("role", serde.Text("staff"))]
+    ctx.text(http.StatusOk, claims.sub.unwrap_or("missing"))
+  }
+}
+
+fn with_token(token: String) -> http.Request {
+  http.get("/account").with_header("authorization", "Bearer " + token)
+}
+
+@test async fn verified_jwt_only() effects { Async, Clock, Network, Console } {
+  let key = bytes.utf8("test-only-0123456789-0123456789-0123456789").unwrap()
+  let other = bytes.utf8("different-test-key-0123456789-0123456789").unwrap()
+  let opts = michi.JwtOptions { issuer: "issuer", audience: "service", .. }
+  let guard = michi.jwt_auth(michi.Hs256Key(key), opts)
+  let app = michi.router().on_sync_with("GET", "/account", [guard], Account {}).get_sync("/public", Account {})
+  let now = (await Clock.now_millis()).unwrap() / 1000
+  let claims = jwt.Claims {
+    sub: Some("alice"), iss: Some("issuer"), aud: Some("service"),
+    nbf: Some(now - 60), exp: Some(now + 300),
+    extra: [("role", serde.Text("staff"))], ..jwt.empty_claims()
+  }
+  let valid = jwt.sign_hs256(key, claims).unwrap()
+  let success = await app.fetch(with_token(valid))
+  assert success.status == 200 && bytes.from_utf8(success.body) == Ok("alice")
+  assert (await app.fetch(http.get("/public"))).status == 403
+  let wrong = jwt.sign_hs256(other, claims).unwrap()
+  for req in [http.get("/account"), with_token("malformed"), with_token(wrong), with_token(valid).with_header("Authorization", "Bearer " + valid)] {
+    let res = await app.fetch(req)
+    assert res.status == 401 && bytes.from_utf8(res.body) == Ok("Unauthorized")
+  }
+  for invalid in [
+    jwt.Claims { exp: None, ..claims },
+    jwt.Claims { exp: Some(now - 1), ..claims },
+    jwt.Claims { nbf: Some(now + 60), ..claims },
+    jwt.Claims { iss: Some("other"), ..claims },
+    jwt.Claims { aud: Some("other"), ..claims },
+  ] {
+    let res = await app.fetch(with_token(jwt.sign_hs256(key, invalid).unwrap()))
+    assert res.status == 401 && bytes.from_utf8(res.body) == Ok("Unauthorized")
+  }
+  let pinned = michi.router().use_mw(michi.jwt_auth(michi.Ed25519Key(key), opts)).get_sync("/account", Account {})
+  assert (await pinned.fetch(with_token(valid))).status == 401
+}

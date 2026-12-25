@@ -1,0 +1,73 @@
+module tracing
+
+import std.http
+import std.regex
+import context.{Context, Error, Locals, Internal, get_local, set_local, string_key}
+import router.{Middleware}
+
+pub trait IdGenerator {
+  async fn generate(self: Self) -> Result[String, String] effects { Async, Clock }
+}
+
+struct Sequence { count: Mutex[Int] }
+impl IdGenerator for Sequence {
+  async fn generate(self: Self) -> Result[String, String] effects { Async, Clock } {
+    let n = await Mutex.with(self.count, fn(i: Int) { (i + 1, i + 1) })?
+    let ms = await Clock.now_millis()?
+    Ok(ms.to_string() + "-" + n.to_string())
+  }
+}
+
+pub struct RequestId {
+  header: String,
+  trust: Bool,
+  generator: dyn IdGenerator + Send + Sync,
+}
+
+pub fn request_id_with(name: String, trust: Bool, generator: dyn IdGenerator + Send + Sync) -> Result[RequestId, String] {
+  let header = name.to_lower()
+  if !regex.is_match("^x-[a-z0-9-]{1,60}-id$", header)? {
+    return Err("expected X-...-Id")
+  }
+  Ok(RequestId { header, trust, generator })
+}
+
+pub async fn request_id() -> Result[RequestId, String] effects { Async } {
+  let count = await Mutex.new(0)?
+  request_id_with("x-request-id", false, Sequence { count })
+}
+
+fn valid(id: String) -> Bool {
+  id.byte_len() <= 64 && regex.is_match("^[a-zA-Z0-9._-]{1,64}$", id).unwrap_or(false)
+}
+
+pub fn trace_id(ctx: Context) -> Option[String] {
+  get_local(ctx.locals, string_key("michi.request.id")).unwrap_or(None)
+}
+
+impl Middleware for RequestId {
+  fn label(self: Self) -> String { "RequestId" }
+  async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock } {
+    let values = ctx.req.header_values(self.header)
+    let key = string_key("michi.request.id")
+    if self.trust && values.len() == 1 && valid(values[0]) {
+      return set_local(ctx.locals, key, values[0])
+    }
+    let generator = self.generator
+    let id = (await generator.generate()).ok().ok_or(Internal("request id unavailable"))?
+    if !valid(id) {
+      return Err(Internal("invalid generated id"))
+    }
+    set_local(ctx.locals, key, id)
+  }
+  async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    let Some(id) = trace_id(ctx) else {
+      return res
+    }
+    let mut headers: Array[(String, String)] = []
+    for p in res.headers {
+      if p.0.to_lower() != self.header { headers = headers.push(p) }
+    }
+    http.Response { headers: headers.push((self.header, id)), ..res }
+  }
+}

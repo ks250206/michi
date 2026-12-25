@@ -1,0 +1,50 @@
+import std.http
+import std.web
+import michi
+
+struct Health {}
+
+impl michi.SyncHandler for Health {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, "ok")
+  }
+}
+
+@serde(deny_unknown_fields)
+pub struct Message {
+  pub text: String,
+}
+
+struct Messages {}
+
+impl michi.Handler for Messages {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let message = michi.json_body[Message](ctx)?
+    if message.text.trim().is_empty() {
+      return Err(michi.UnprocessableEntity("text must not be empty"))
+    }
+    michi.json(http.StatusCreated, message)
+  }
+}
+
+struct Echo {}
+
+impl michi.SocketHandler for Echo {
+  async fn connected(self: Self, _ctx: michi.Context, socket: WebSocket) -> Result[Unit, String] effects { Async, Network } {
+    while let Some(message) = await WebSocket.recv_text(socket)? {
+      await WebSocket.send_text(socket, message)?
+    }
+    Ok(())
+  }
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Console, Clock, FileSystem, Network, Process } {
+  let limiter = await michi.rate_limit(60, 60000)?
+  let api = michi.router().use_mw(limiter).post("/messages", Messages {}).ws("/echo", Echo {})
+  let app = michi.router().use_mw(michi.logger()).get_sync("/health", Health {}).group("/v1", api)
+  let config = michi.ServeConfig { limit: 40, max_connections: Some(64), max_h2_streams: Some(32), response_timeout_ms: Some(15000), .. }
+  let server = await web.listen_stream("127.0.0.1:8763", web.stream_options())?
+  let stopped = await michi.serve_stream_until_signal(server, app, config, 5000)?
+  println(stopped)
+  Ok(())
+}

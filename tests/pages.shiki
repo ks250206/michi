@@ -1,0 +1,50 @@
+import michi
+import michi.pages as p
+import std.http
+import std.bytes
+
+struct Title {}
+impl p.View for Title {
+  fn page(self: Self, ctx: michi.Context) -> Result[p.Page, michi.Error] {
+    let title = ctx.param_opt("title").unwrap_or("404")
+    let status = if title == "404" { 404 } else { 200 }
+    let body = p.element("p", [("title", title)], [p.text(title)])?
+    Ok(p.Page { title, body, status, headers: [("x-page", "ok")] })
+  }
+}
+struct Layout {}
+impl p.Layout for Layout {
+  fn render(self: Self, _ctx: michi.Context, data: p.Page) -> Result[p.Html, michi.Error] {
+    if data.title == "fail" {
+      return Err(michi.Internal("no layout"))
+    }
+    p.element("main", [], [data.body])
+  }
+}
+
+@test async fn pages_render() effects { Async, Clock, Network, Console } {
+  let site = p.site(Layout {}).page("/p/:title", Title {}).missing(Title {}).app
+  let path = "/p/日本%22%27%26%3C%3E"
+  let res = await site.fetch(http.get(path))
+  let escaped = "日本&quot;&#39;&amp;&lt;&gt;"
+  let html = bytes.from_utf8(res.body).unwrap()
+  assert html == "<main><p title=\"" + escaped + "\">" + escaped + "</p></main>"
+  assert res.header("x-page") == Some("ok") && res.header("content-type").unwrap().starts_with("text/html")
+  assert (await site.fetch(http.get("/p/fail"))).status == 500
+  assert (await site.fetch(http.get("/missing"))).status == 404
+  assert (await p.snapshots(site, ["/missing"])).is_err()
+  let raw = (await p.snapshots(site, [path, "/p/other"])).unwrap()
+  let list: Array[p.Snapshot] = Json.decode(raw).unwrap()
+  assert list[0].html == html && !list[1].html.contains(escaped)
+  assert p.element("script", [], []).is_err()
+  assert p.element("a", [("href", "javascript:bad")], []).is_err()
+  assert p.element("p", [("onclick", "bad")], []).is_err()
+}
+
+@test async fn snapshots_select_host() effects { Async, Clock, Network, Console } {
+  let app = michi.router().host("site.example", p.site(Layout {}).page("/p/:title", Title {}).app)
+  let raw = (await p.snapshots_for_host(app, "Site.Example:8080", ["/p/user"])).unwrap()
+  assert raw.contains("user")
+  assert (await p.snapshots_for_host(app, "other.example", ["/p/user"])).is_err()
+  assert (await p.snapshots_for_host(app, "bad/host", ["/p/user"])).is_err()
+}

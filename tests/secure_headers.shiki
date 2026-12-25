@@ -1,0 +1,52 @@
+import michi
+import std.http
+
+struct Page {}
+impl michi.SyncHandler for Page {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    match ctx.req.path {
+      "/error" => Err(michi.Internal("failure")),
+      "/move" => ctx.redirect(http.StatusFound, "/"),
+      "/custom" => Ok(http.empty(200).with_header("X-Frame-Options", "SAMEORIGIN")),
+      _ => ctx.text(http.StatusOk, "ok"),
+    }
+  }
+}
+
+@test async fn secure_headers_cover_responses() effects { Async, Clock, Network, Console } {
+  let app = michi.router().use_mw(michi.secure_headers())
+    .on_sync_with("GET", "/", [michi.secure_headers()], Page {})
+    .get_sync("/move", Page {}).get_sync("/error", Page {}).get_sync("/custom", Page {})
+    .on_sync_with("POST", "/", [michi.csrf("https://site.example").unwrap()], Page {})
+  for pair in [(http.get("/"), 200), (http.get("/move"), 302), (http.get("/missing"), 404), (http.get("/error"), 500), (http.post("/"), 403), (http.request("HEAD", "/"), 200)] {
+    let res = await app.fetch(pair.0)
+    assert res.status == pair.1
+    assert res.header_values("X-Content-Type-Options") == ["nosniff"]
+    assert res.header_values("X-Frame-Options") == ["DENY"]
+    assert res.header_values("Referrer-Policy") == ["strict-origin-when-cross-origin"]
+    assert res.header("Content-Security-Policy").is_none()
+    assert res.header("Strict-Transport-Security").is_none()
+    if res.status == 302 {
+      assert res.header("location") == Some("/")
+    }
+  }
+  let custom = await app.fetch(http.get("/custom"))
+  assert custom.header_values("x-frame-options") == ["SAMEORIGIN"]
+}
+
+@test async fn secure_headers_https_policy() effects { Async, Clock, Network, Console } {
+  let opts = michi.SecureHeadersOptions {
+    content_type_options: None, frame_options: None, referrer_policy: Some("no-referrer"),
+    content_security_policy: Some("default-src 'self'"), strict_transport_security: Some("max-age=31536000"),
+  }
+  let app = michi.router().use_mw(michi.secure_headers_with(opts).unwrap()).get_sync("/", Page {})
+  let res = await app.fetch(http.get("/"))
+  assert res.header("x-content-type-options").is_none()
+  assert res.header("x-frame-options").is_none()
+  assert res.header_values("referrer-policy") == ["no-referrer"]
+  assert res.header_values("content-security-policy") == ["default-src 'self'"]
+  assert res.header_values("strict-transport-security") == ["max-age=31536000"]
+  for bad in ["", " ", "DENY\r\nX-Other: value"] {
+    assert michi.secure_headers_with(michi.SecureHeadersOptions { frame_options: Some(bad), .. }).is_err()
+  }
+}

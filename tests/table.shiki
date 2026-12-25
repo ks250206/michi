@@ -1,0 +1,82 @@
+import michi.table
+import std.http
+import std.bytes
+
+enum Route { User, Edit }
+
+async fn dispatch(route: Route, ctx: table.Context) -> Result[http.Response, table.Error] effects { Async } {
+  match route {
+    User => ctx.text(http.StatusOk, ctx.param("id")?),
+    Edit => ctx.empty(http.StatusCreated),
+  }
+}
+
+@test async fn compiled_dispatch() effects { Async } {
+  let sub = table.routes[Route]().on("GET", "/:id", User).on("PATCH", "/:user", Edit)
+  let routes = table.routes[Route]().group("/v1", sub)
+  let req = http.get("/v1/a%20b")
+  let response = await table.fetch(routes, req, None, dispatch)
+  assert bytes.from_utf8(response.body) == Ok("a b")
+  let head = await table.fetch(routes, http.request("HEAD", req.path), None, dispatch)
+  assert head.status == 200 && head.body.is_empty()
+  let fail = await table.fetch(routes, http.put(req.path), None, dispatch)
+  assert fail.status == 405 && fail.header("allow") == Some("GET, HEAD, PATCH")
+  assert (await table.fetch(routes, http.request("PATCH", req.path), None, dispatch)).status == 201
+  assert routes.on("GET", "/v1/:name", User).check().is_err()
+}
+
+@test fn optional_capture_in_group() {
+  let posts = table.routes[Route]().on("GET", "/:id?", User)
+  assert posts.entries.len() == 1
+  let routes = table.routes[Route]().group("/teams/:team/posts", posts)
+  assert routes.check().is_ok()
+  match routes.select(http.get("/teams/blue/posts?id=42"), None) {
+    table.Found(User, ctx) => {
+      assert ctx.param("team").unwrap() == "blue"
+      assert ctx.param_opt("id") == None
+      assert ctx.param("id").is_err()
+      assert ctx.query_param("id") == Some("42")
+    },
+    _ => {
+      assert false
+    },
+  }
+  match routes.select(http.get("/teams/blue/posts/a%20b"), None) {
+    table.Found(User, ctx) => {
+      assert ctx.param("team").unwrap() == "blue"
+      assert ctx.param_opt("id") == Some("a b")
+    },
+    _ => {
+      assert false
+    },
+  }
+  for path in ["/teams/posts", "/teams//posts", "/teams/blue/posts/"] {
+    match routes.select(http.get(path), None) {
+      table.Missing => (),
+      _ => {
+        assert false
+      },
+    }
+  }
+}
+
+@test fn optional_capture_at_root() {
+  let routes = table.routes[Route]().on("GET", "/:id?", User)
+  match routes.select(http.get("/"), None) {
+    table.Found(User, ctx) => {
+      assert ctx.params.is_empty()
+    },
+    _ => {
+      assert false
+    },
+  }
+  match routes.select(http.get("/42"), None) {
+    table.Found(User, ctx) => {
+      assert ctx.param_int("id").unwrap() == 42
+    },
+    _ => {
+      assert false
+    },
+  }
+  assert routes.on("GET", "/", Edit).check().is_err()
+}

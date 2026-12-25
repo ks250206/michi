@@ -1,3 +1,7 @@
 target/
 .shiki/
 .DS_Store
+/examples/wasi/*.wasm
+/examples/wasi/.spin/
+/target-native
+__pycache__/

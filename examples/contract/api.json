@@ -1,0 +1,22 @@
+{
+  "title": "Notes",
+  "version": "1.0.0",
+  "models": {
+    "Note": {
+      "display_name": {"type":"String", "wire":"displayName", "minLength":1},
+      "kind": {"type":"String", "enum":["memo","todo"]},
+      "tags": {"type":"String[]", "optional":true}
+    },
+    "Rename": {"name":{"type":"String","minLength":2}},
+    "Problem": {"message":{"type":"String"}}
+  },
+  "groups": [
+    {"prefix":"/v1", "routes":[
+      {"name":"create","method":"POST","path":"/notes","body":"Note","responses":{"201":"Note","409":"Problem"}},
+      {"name":"replace","method":"PUT","path":"/notes/:id","body":"Note","responses":{"200":"Note"}},
+      {"name":"rename","method":"PATCH","path":"/notes/:id","body":"Rename","responses":{"200":"Rename"}},
+      {"name":"remove","method":"DELETE","path":"/notes/:id","responses":{"204":null}},
+      {"name":"read","method":"GET","path":"/notes/:id","query":{"tag":"String[]"},"headers":{"client":"X-Client"},"responses":{"200":"Note","404":"Problem"}}
+    ]}
+  ]
+}

@@ -1,0 +1,116 @@
+module pages
+
+import std.html
+import host
+import std.http
+import std.bytes
+import context.{Context, Error, Internal}
+import router.{Router, Handler, router}
+
+pub struct Html { markup: String }
+pub fn text(value: String) -> Html { Html { markup: html.escape(value) } }
+pub fn unsafe_raw(markup: String) -> Html { Html { markup } }
+
+pub fn join(parts: Array[Html]) -> Html {
+  Html { markup: parts.iter().map(fn(p: Html) { p.markup }).collect().join("") }
+}
+
+pub fn element(tag: String, attrs: Array[(String, String)], children: Array[Html]) -> Result[Html, Error] {
+  // URL, CSS, script and event handler contexts require separate policies.
+  if !["html", "head", "title", "body", "header", "main", "footer", "section", "article", "aside", "nav", "h1", "h2", "h3", "p", "div", "span", "ul", "ol", "li", "strong", "em", "code", "pre", "a"].contains(tag) {
+    return Err(Internal("unsupported HTML element"))
+  }
+  for (name, value) in attrs {
+    if tag == "a" && name == "href" && value.starts_with("/") && !value.starts_with("//") && !value.contains("\\") && !value.contains("\n") && !value.contains("\r") && !value.contains("\t") {
+      continue
+    }
+    if !["class", "id", "title", "lang", "dir", "role"].contains(name) && !name.starts_with("aria-") && !name.starts_with("data-") {
+      return Err(Internal("unsupported HTML attribute"))
+    }
+  }
+  match html.raw_tag(tag, attrs, join(children).markup) {
+    Ok(markup) => Ok(Html { markup }),
+    Err(message) => Err(Internal(message)),
+  }
+}
+
+pub struct Page {
+  pub title: String,
+  pub body: Html,
+  pub status: Int = 200,
+  pub headers: Array[(String, String)] = [],
+}
+
+pub trait View {
+  fn page(self: Self, ctx: Context) -> Result[Page, Error]
+}
+
+pub trait Layout {
+  fn render(self: Self, ctx: Context, data: Page) -> Result[Html, Error]
+}
+
+struct Render {
+  view: dyn View + Send + Sync,
+  layout: dyn Layout + Send + Sync,
+}
+
+impl Handler for Render {
+  async fn handle(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async } {
+    let view = self.view
+    let layout = self.layout
+    let data = view.page(ctx)?
+    let result = layout.render(ctx, data)?
+    let mut res = http.html(data.status, result.markup).ok().ok_or(Internal("cannot render HTML"))?
+    for (k, v) in data.headers {
+      if ["content-type", "content-length", "transfer-encoding"].contains(k.to_lower()) {
+        return Err(Internal("reserved page header"))
+      }
+      res = res.with_header(k, v)
+    }
+    Ok(res)
+  }
+}
+
+pub struct Site {
+  pub app: Router,
+  layout: dyn Layout + Send + Sync,
+}
+
+pub fn site(layout: dyn Layout + Send + Sync) -> Site { Site { app: router(), layout } }
+impl Site {
+  pub fn page(self: Self, path: String, view: dyn View + Send + Sync) -> Self {
+    Site { app: self.app.get(path, Render { view, layout: self.layout }), ..self }
+  }
+  pub fn missing(self: Self, view: dyn View + Send + Sync) -> Self {
+    Site { app: self.app.not_found(Render { view, layout: self.layout }), ..self }
+  }
+}
+
+pub struct Snapshot {
+  pub path: String,
+  pub html: String,
+}
+
+pub async fn snapshots(app: Router, paths: Array[String]) -> Result[String, String] effects { Async, Clock, Network, Console } {
+  await export_pages(app, paths, None)
+}
+
+pub async fn snapshots_for_host(app: Router, authority: String, paths: Array[String]) -> Result[String, String] effects { Async, Clock, Network, Console } {
+  let _ = host.request(http.get("/").with_header("host", authority))?
+  await export_pages(app, paths, Some(authority))
+}
+
+async fn export_pages(app: Router, paths: Array[String], authority: Option[String]) -> Result[String, String] effects { Async, Clock, Network, Console } {
+  app.check()?
+  let mut pages: Array[Snapshot] = []
+  for path in paths {
+    let mut req = http.get(path)
+    if let Some(name) = authority { req = req.with_header("host", name) }
+    let res = await app.fetch(req)
+    if !res.is_success() || !res.header("content-type").unwrap_or("").starts_with("text/html") {
+      return Err("cannot export " + path + " (" + res.status.to_string() + ")")
+    }
+    pages = pages.push(Snapshot { path, html: bytes.from_utf8(res.body)? })
+  }
+  Json.encode(pages)
+}

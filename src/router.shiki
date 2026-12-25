@@ -1,0 +1,439 @@
+module router
+
+import std.http
+import std.web
+import context.{Context, Locals, Error, Internal, MethodNotAllowed, NotFound, default_error}
+import trie
+import table
+
+pub trait Handler {
+  async fn handle(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Clock, Network, Console }
+}
+
+pub trait SyncHandler {
+  fn respond(self: Self, ctx: Context) -> Result[http.Response, Error]
+}
+
+pub trait SocketHandler {
+  async fn connected(self: Self, ctx: Context, socket: WebSocket) -> Result[Unit, String] effects { Async, Clock, Network, Console }
+}
+
+pub trait StreamHandler {
+  // Existing raw handlers own the exchange. Managed handlers use output
+  // to process errors and headers before committing a response.
+  async fn stream_with(self: Self, ctx: Context, item: web.StreamIncoming, output: StreamOutput) -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
+    await self.stream(ctx, item)
+  }
+  async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem }
+}
+
+pub struct Deadline {
+  ms: Int,
+  response: http.Response,
+}
+
+pub fn timeout(ms: Int, response: http.Response) -> Result[Deadline, String] {
+  if ms < 1 {
+    return Err("non-positive timeout")
+  }
+  Ok(Deadline { ms, response })
+}
+
+impl Middleware for Deadline {
+  fn label(self: Self) -> String { "Deadline" }
+  fn deadline(self: Self) -> Option[Deadline] { Some(self) }
+}
+
+pub trait Middleware {
+  fn label(self: Self) -> String { "custom" }
+  fn deadline(self: Self) -> Option[Deadline] { None }
+  fn needs_response_body(self: Self) -> Bool { false }
+  fn finish_body(self: Self, _ctx: Context, res: http.Response) -> http.Response { res }
+  fn needs_body(self: Self) -> Bool { false }
+  async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock, Network, Console } {
+    Ok(ctx.locals)
+  }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock, Network, Console } {
+    Ok(None)
+  }
+  async fn after(self: Self, ctx: Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async, Clock, Network, Console } {
+    res
+  }
+}
+
+pub trait ErrorHandler {
+  fn render(self: Self, ctx: Context, err: Error) -> http.Response
+}
+
+pub enum Action {
+  Call(dyn Handler + Send + Sync),
+  SyncCall(dyn SyncHandler + Send + Sync),
+  Upgrade(dyn SocketHandler + Send + Sync),
+  Streaming(dyn StreamHandler + Send + Sync),
+  Failure(Error),
+  Reply(http.Response),
+}
+
+struct Route {
+  method: String,
+  path: String,
+  action: Action,
+  group_layers: Array[dyn Middleware + Send + Sync],
+  layers: Array[dyn Middleware + Send + Sync],
+}
+
+pub struct Router {
+  routes: table.Table[Route],
+  layers: Array[dyn Middleware + Send + Sync],
+  missing: Action,
+  errors: Option[dyn ErrorHandler + Send + Sync],
+}
+
+pub fn router() -> Router {
+  Router { routes: table.routes[Route](), layers: [], missing: Failure(NotFound("Not Found")), errors: None }
+}
+
+fn register(app: Router, method: String, path: String, action: Action) -> Router {
+  register_with(app, method, path, [], action)
+}
+
+fn register_with(app: Router, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], action: Action) -> Router {
+  let route = Route { method, path, action, group_layers: [], layers }
+  Router { routes: app.routes.on(method, path, route), ..app }
+}
+
+fn unsupported_child(sub: Router) -> Bool {
+  if sub.errors.is_some() {
+    return true
+  }
+  match sub.missing { Failure(_) => false, _ => true }
+}
+
+fn reject_child(app: Router) -> Router {
+  let routes = app.routes.reject("not_found and recover_error must be registered on the root router")
+  Router { routes, ..app }
+}
+
+impl Router {
+  pub fn check(self: Self) -> Result[Unit, String] { self.routes.check() }
+  pub fn use_mw(self: Self, layer: dyn Middleware + Send + Sync) -> Self {
+    Router { layers: self.layers.push(layer), ..self }
+  }
+  pub fn not_found(self: Self, handler: dyn Handler + Send + Sync) -> Self {
+    Router { missing: Call(handler), ..self }
+  }
+  pub fn recover_error(self: Self, handler: dyn ErrorHandler + Send + Sync) -> Self {
+    Router { errors: Some(handler), ..self }
+  }
+  pub fn host(self: Self, name: String, sub: Router) -> Self {
+    if unsupported_child(sub) {
+      return reject_child(self)
+    }
+    // Bind the same middleware stack as group(), preserving the exact paths.
+    let mut routes = sub.routes
+    if !sub.layers.is_empty() {
+      routes = router().group("", sub).routes
+    }
+    Router { routes: self.routes.host(name, routes), ..self }
+  }
+  pub fn group(self: Self, prefix: String, sub: Router) -> Self {
+    if unsupported_child(sub) {
+      return reject_child(self)
+    }
+    if sub.routes.has_hosts() || sub.routes.problem.is_some() {
+      return Router { routes: self.routes.group(prefix, sub.routes), ..self }
+    }
+    let mut routes = self.routes
+    for entry in sub.routes.entries {
+      let route = entry.target
+      let target = Route { path: trie.mount(prefix, entry.path), group_layers: sub.layers.concat(route.group_layers), ..route }
+      routes = routes.on(entry.method, trie.mount(prefix, entry.path), target)
+    }
+    Router { routes, ..self }
+  }
+  pub fn nest(self: Self, prefix: String, sub: Router) -> Self { self.group(prefix, sub) }
+  pub fn on_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn Handler + Send + Sync) -> Self {
+    register_with(self, method, path, layers, Call(handler))
+  }
+  pub fn on_sync_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn SyncHandler + Send + Sync) -> Self {
+    register_with(self, method, path, layers, SyncCall(handler))
+  }
+  pub fn ws_with(self: Self, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn SocketHandler + Send + Sync) -> Self {
+    register_with(self, "GET", path, layers, Upgrade(handler))
+  }
+  pub fn stream_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn StreamHandler + Send + Sync) -> Self {
+    register_with(self, method, path, layers, Streaming(handler))
+  }
+  pub fn on(self: Self, method: String, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, method, path, Call(handler))
+  }
+  pub fn ws(self: Self, path: String, handler: dyn SocketHandler + Send + Sync) -> Self {
+    register(self, "GET", path, Upgrade(handler))
+  }
+  pub fn stream(self: Self, method: String, path: String, handler: dyn StreamHandler + Send + Sync) -> Self {
+    register(self, method, path, Streaming(handler))
+  }
+  pub fn get(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "GET", path, Call(handler))
+  }
+  pub fn get_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "GET", path, SyncCall(handler))
+  }
+  pub fn post(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "POST", path, Call(handler))
+  }
+  pub fn post_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "POST", path, SyncCall(handler))
+  }
+  pub fn put(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "PUT", path, Call(handler))
+  }
+  pub fn put_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "PUT", path, SyncCall(handler))
+  }
+  pub fn patch(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "PATCH", path, Call(handler))
+  }
+  pub fn patch_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "PATCH", path, SyncCall(handler))
+  }
+  pub fn delete(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "DELETE", path, Call(handler))
+  }
+  pub fn delete_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "DELETE", path, SyncCall(handler))
+  }
+  pub fn head(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "HEAD", path, Call(handler))
+  }
+  pub fn head_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "HEAD", path, SyncCall(handler))
+  }
+  pub fn options(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "OPTIONS", path, Call(handler))
+  }
+  pub fn options_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "OPTIONS", path, SyncCall(handler))
+  }
+  pub fn any(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
+    register(self, "*", path, Call(handler))
+  }
+  pub fn any_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
+    register(self, "*", path, SyncCall(handler))
+  }
+}
+
+pub struct Plan {
+  pub ctx: Context,
+  pub action: Action,
+  pub layers: Array[dyn Middleware + Send + Sync],
+  pub entered: Int,
+  pub start: Int,
+}
+
+fn select_route(app: Router, req: http.Request, peer: Option[String]) -> Plan {
+  let (selected, ctx) = app.routes.select_with_context(req, peer)
+  let base = Plan { ctx: ctx, action: app.missing, layers: app.layers, entered: 0, start: 0 }
+  if app.routes.problem.is_some() {
+    return Plan { layers: [], action: Failure(Internal("invalid router")), ..base }
+  }
+  match selected {
+    table.Missing => base,
+    table.Found(route, _) => Plan { action: route.action, layers: app.layers.concat(route.group_layers).concat(route.layers), ..base },
+    table.Automatic(res, Some(route)) => {
+      // A plain OPTIONS describes the path, not a request for the GET handler.
+      let groups = app.layers.concat(route.group_layers)
+      let layers = if req.header("access-control-request-method").is_some() { groups.concat(route.layers) } else { groups }
+      Plan { action: Reply(res), layers, ..base }
+    },
+    table.Automatic(res, None) => Plan { action: Reply(res), ..base },
+    table.Rejected(error) => Plan { action: Failure(error), ..base },
+  }
+}
+
+pub async fn prepare(app: Router, req: http.Request, peer: Option[String]) -> Plan effects { Async, Clock, Network, Console } {
+  await resume(select_route(app, req, peer), true)
+}
+
+pub async fn prepare_head(app: Router, req: http.Request, peer: Option[String]) -> Plan effects { Async, Clock, Network, Console } {
+  await resume(select_route(app, req, peer), false)
+}
+
+pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, Network, Console } {
+  let mut plan = initial
+  if plan.layers.is_empty() {
+    return plan
+  }
+  if plan.entered == 0 {
+    // A non-buffered action cannot supply a body. Remove both halves of
+    // each body-only layer, leaving the remaining order intact.
+    let buffered = match plan.action { Call(_) => true, SyncCall(_) => true, _ => false }
+    if !buffered {
+      let mut active: Array[dyn Middleware + Send + Sync] = []
+      for layer in plan.layers {
+        if !layer.needs_body() { active = active.push(layer) }
+      }
+      plan.layers = active
+    }
+    plan.start = (await Clock.monotonic_nanos()).unwrap_or(0)
+  }
+  while plan.entered < plan.layers.len() {
+    let layer = plan.layers[plan.entered]
+    if !ready && layer.needs_body() {
+      return plan
+    }
+    match await layer.prepare_locals(plan.ctx) {
+      Ok(locals) => { plan.ctx = Context { locals, ..plan.ctx } },
+      Err(error) => {
+        return Plan { action: Failure(error), ..plan }
+      },
+    }
+    match await layer.before(plan.ctx) {
+      Ok(None) => { plan.entered += 1 },
+      Ok(Some(reply)) => {
+        return Plan { action: Reply(reply), ..plan }
+      },
+      Err(error) => {
+        return Plan { action: Failure(error), ..plan }
+      },
+    }
+  }
+  plan
+}
+
+async fn execute(plan: Plan, handler: dyn Handler + Send + Sync) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
+  let mut limit: Option[Deadline] = None
+  for layer in plan.layers {
+    if let Some(d) = layer.deadline() {
+      if limit.is_none() || d.ms < limit.unwrap().ms { limit = Some(d) }
+    }
+  }
+  let Some(d) = limit else {
+    return await handler.handle(plan.ctx)
+  }
+  match await Task.timeout(d.ms, handler.handle(plan.ctx)) {
+    Ok(result) => result,
+    Err(_) => Ok(d.response),
+  }
+}
+
+pub async fn finish(app: Router, plan: Plan) -> http.Response effects { Async, Clock, Network, Console } {
+  let ctx = plan.ctx
+  let outcome = match plan.action {
+    Call(handler) => await execute(plan, handler),
+    SyncCall(handler) => handler.respond(ctx),
+    Reply(response) => Ok(response),
+    Failure(error) => Err(error),
+    Upgrade(_) => Ok(http.empty(426)),
+    Streaming(_) => Ok(http.empty(501)),
+  }
+  await output(app, plan, 0).render(ctx, outcome, false)
+}
+
+pub struct StreamOutput {
+  pub body_limit: Int = 65536,
+  layers: Array[dyn Middleware + Send + Sync] = [],
+  entered: Int = 0,
+  start: Int = 0,
+  errors: Option[dyn ErrorHandler + Send + Sync] = None,
+}
+
+pub fn direct_output() -> StreamOutput { StreamOutput { .. } }
+
+pub fn output(app: Router, plan: Plan, limit: Int) -> StreamOutput {
+  StreamOutput { body_limit: limit, layers: plan.layers, entered: plan.entered, start: plan.start, errors: app.errors }
+}
+
+impl StreamOutput {
+  pub async fn render(self: Self, ctx: Context, outcome: Result[http.Response, Error], streaming: Bool) -> http.Response effects { Async, Clock, Network, Console } {
+    let mut res = match outcome {
+      Ok(response) => response,
+      Err(error) => match self.errors {
+        Some(custom) => custom.render(ctx, error),
+        None => default_error(error),
+      },
+    }
+    // A conditional response is only final after the outermost body
+    // transformation. Header-only middleware outside it sees the final status.
+    let mut outer = 0
+    while outer < self.entered && !self.layers[outer].needs_response_body() {
+      outer += 1
+    }
+    let mut i = self.entered
+    while i > 0 {
+      i -= 1
+      let layer = self.layers[i]
+      if streaming && layer.needs_response_body() { continue }
+      let now = (await Clock.monotonic_nanos()).unwrap_or(self.start)
+      res = await layer.after(ctx, res, now - self.start)
+      if i == outer {
+        let mut j = self.entered
+        while j > i {
+          j -= 1
+          let transform = self.layers[j]
+          if transform.needs_response_body() { res = transform.finish_body(ctx, res) }
+        }
+      }
+    }
+    if ctx.req.method == "HEAD" { http.Response { body: [], ..res } } else { res }
+  }
+}
+
+impl Router {
+  pub async fn fetch(self: Self, req: http.Request) -> http.Response effects { Async, Clock, Network, Console } {
+    await self.fetch_from(req, None)
+  }
+  pub async fn fetch_from(self: Self, req: http.Request, peer: Option[String]) -> http.Response effects { Async, Clock, Network, Console } {
+    let plan = await prepare(self, req, peer)
+    await finish(self, plan)
+  }
+}
+
+pub struct RouteInfo {
+  pub host: String,
+  pub method: String,
+  pub path: String,
+  pub kind: String,
+  pub middleware: Array[String],
+}
+
+fn describe(app: Router, host: String, route: Route) -> RouteInfo {
+  let kind = match route.action {
+    Call(_) => "async", SyncCall(_) => "sync", Streaming(_) => "stream", Upgrade(_) => "websocket", _ => "internal",
+  }
+  let mut names: Array[String] = []
+  for layer in app.layers.concat(route.group_layers).concat(route.layers) {
+    names = names.push(layer.label())
+  }
+  RouteInfo { host, method: route.method, path: route.path, kind, middleware: names }
+}
+
+impl Router {
+  pub fn routes_info(self: Self) -> Array[RouteInfo] {
+    let mut info: Array[RouteInfo] = []
+    for (host, entries) in self.routes.sites() {
+      for entry in entries { info = info.push(describe(self, host, entry.target)) }
+    }
+    info
+  }
+  pub fn show_routes(self: Self) -> String {
+    let mut lines: Array[String] = []
+    for row in self.routes_info() {
+      lines = lines.push(row.host + " " + row.method + " " + row.path + " " + row.kind + " [" + row.middleware.join(", ") + "]")
+    }
+    lines.join("\n")
+  }
+  pub fn explain(self: Self, req: http.Request) -> String {
+    match self.routes.select(req, None) {
+      table.Found(route, _) => {
+        let prefix = if req.method == "HEAD" && route.method == "GET" { "HEAD via " } else { "" }
+        prefix + route.method + " " + route.path
+      },
+      table.Missing => "404 no matching path",
+      table.Rejected(MethodNotAllowed(allowed)) => "405 allowed " + allowed.join(", "),
+      table.Rejected(Internal(_)) => "500 invalid router",
+      table.Rejected(_) => "400 invalid request",
+      table.Automatic(res, _) => "OPTIONS allowed " + res.header("allow").unwrap_or(""),
+    }
+  }
+}

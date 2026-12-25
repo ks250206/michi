@@ -1,0 +1,13 @@
+import michi.proxy
+import std.http
+
+@test fn proxy_rewrite() {
+  assert proxy.upstream("other/path:80", "", "", 100).is_err()
+  let p = proxy.upstream("127.0.0.1:8080", "/api", "/v2", 100).unwrap()
+  for path in ["/api2", "/api/../x", "/api/%2E%2e/x", "/api//x", "/api/%2f"] {
+    assert p.rewrite(http.get(path)).is_err()
+  }
+  let req = http.get("/api/ok?q=1").with_header("Connection", "accept").with_header("Accept", "text/html").with_header("Cookie", "a=b").with_header("Forwarded", "ignored")
+  let next = p.rewrite(req).unwrap()
+  assert next.path == "/v2/ok?q=1" && next.headers.is_empty()
+}

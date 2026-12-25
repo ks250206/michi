@@ -1,0 +1,152 @@
+module middleware
+
+import context.{Context, Error, Internal, HttpError, Unauthorized}
+import router.{Middleware}
+import std.http
+import std.ip
+import host
+import tracing.{trace_id}
+
+pub struct Cors {
+  options: http.CorsOptions,
+}
+
+pub fn cors(options: http.CorsOptions) -> Cors { Cors { options } }
+
+impl Middleware for Cors {
+  fn label(self: Self) -> String { "Cors" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
+    if ctx.req.method == "OPTIONS" && ctx.header("origin").is_some() && ctx.header("access-control-request-method").is_some() {
+      match http.empty(204).with_cors_options(self.options) {
+        Ok(response) => {
+          return Ok(Some(response))
+        },
+        Err(message) => {
+          return Err(Internal(message))
+        },
+      }
+    }
+    Ok(None)
+  }
+
+  async fn after(self: Self, _ctx: Context, res: http.Response, _elapsed_ns: Int) -> http.Response effects { Async } {
+    res.with_cors_options(self.options).unwrap_or(http.empty(500))
+  }
+}
+
+pub trait Verifier {
+  async fn verify(self: Self, token: String) -> Result[Bool, Error] effects { Async, Network, Clock }
+}
+
+pub struct Bearer {
+  verifier: dyn Verifier + Send + Sync,
+}
+
+pub fn bearer_auth(verifier: dyn Verifier + Send + Sync) -> Bearer { Bearer { verifier } }
+
+impl Middleware for Bearer {
+  fn label(self: Self) -> String { "Bearer" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Network, Clock } {
+    if let Some(token) = ctx.bearer_token() {
+      let verifier = self.verifier
+      if await verifier.verify(token)? {
+        return Ok(None)
+      }
+    }
+    Err(Unauthorized("Unauthorized"))
+  }
+}
+
+pub struct Logger {}
+
+pub fn logger() -> Logger { Logger {} }
+
+impl Middleware for Logger {
+  fn label(self: Self) -> String { "Logger" }
+  async fn after(self: Self, ctx: Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async, Console } {
+    println(trace_id(ctx).unwrap_or("-") + " " + ctx.remote_addr.unwrap_or("-") + " " + ctx.req.method + " " + http.path_only(ctx.req) + " " + res.status.to_string() + " " + elapsed_ns.to_string() + "ns")
+    res
+  }
+}
+
+// Fixed windows, with a bounded map shared by all worker lanes. Only the
+// transport peer is trusted. No client-controlled proxy headers are read.
+struct Buckets {
+  window: Int,
+  sequence: Int = 0,
+  counts: Map[String, (Int, Int)] = Map.new(),
+  order: Map[Int, String] = Map.new(),
+}
+
+pub struct RateLimit {
+  state: Mutex[Buckets],
+  max_requests: Int,
+  window_ms: Int,
+  capacity: Int,
+}
+
+pub async fn rate_limit(max_requests: Int, window_ms: Int) -> Result[RateLimit, String] effects { Async } {
+  await rate_limit_with_capacity(max_requests, window_ms, 256)
+}
+
+pub async fn rate_limit_with_capacity(max_requests: Int, window_ms: Int, capacity: Int) -> Result[RateLimit, String] effects { Async } {
+  if max_requests < 1 || window_ms < 1 || capacity < 1 {
+    return Err("invalid rate limit")
+  }
+  let state = await Mutex.new(Buckets { window: -1, .. })?
+  Ok(RateLimit { state, max_requests, window_ms, capacity })
+}
+
+fn peer_ip(addr: String) -> Result[String, String] {
+  // A bare IPv6 address never has an implicit port.
+  if !addr.starts_with("[") && addr.split(":").len() > 2 {
+    let parsed = ip.parse_v6(addr)?
+    return Ok("[" + parsed.to_expanded_string() + "]")
+  }
+  host.request(http.get("/").with_header("host", addr))
+}
+
+fn admit(state: Buckets, peer: String, now: Int, limit: Int, capacity: Int) -> (Buckets, Bool) {
+  let mut next = if now > state.window { Buckets { window: now, .. } } else { state }
+  let mut count = 0
+  if let Some(entry) = next.counts.get(peer) {
+    count = entry.0
+    next.order = next.order.remove(entry.1)
+  } else if next.counts.len() >= capacity {
+    let (oldest, key) = next.order.min().unwrap()
+    next.order = next.order.remove(oldest)
+    next.counts = next.counts.remove(key)
+  }
+  next.sequence += 1
+  next.order = next.order.insert(next.sequence, peer)
+  let allowed = count < limit
+  if allowed { count += 1 }
+  next.counts = next.counts.insert(peer, (count, next.sequence))
+  (next, allowed)
+}
+
+impl Middleware for RateLimit {
+  fn label(self: Self) -> String { "RateLimit" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock } {
+    let Some(addr) = ctx.remote_addr else {
+      return Err(Internal("missing peer address"))
+    }
+    let peer = peer_ip(addr).ok().ok_or(Internal("invalid peer address"))?
+    let now = match await Clock.monotonic_nanos() {
+      Ok(n) => n / 1000000 / self.window_ms,
+      Err(message) => {
+        return Err(Internal(message))
+      },
+    }
+    let limit = self.max_requests
+    let capacity = self.capacity
+    let admitted = await Mutex.with(self.state, fn(state: Buckets) {
+      admit(state, peer, now, limit, capacity)
+    })
+    match admitted {
+      Ok(true) => Ok(None),
+      Ok(false) => Err(HttpError(429, "Too Many Requests")),
+      Err(message) => Err(Internal(message)),
+    }
+  }
+}

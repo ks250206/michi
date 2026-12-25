@@ -1,0 +1,22 @@
+import michi
+import std.http
+
+struct Unused {}
+impl michi.SyncHandler for Unused {
+  fn respond(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    assert false
+    Ok(http.empty(500))
+  }
+}
+
+@test fn inspect_routes() {
+  let sub = michi.router().use_mw(michi.etag()).on_sync_with("GET", "/*name", [michi.gzip()], Unused {})
+  let nested = michi.router().group("/api", michi.router().group("/files", sub))
+  let app = michi.router().use_mw(michi.logger()).host("a.example", nested)
+  let req = http.request("HEAD", "/api/files/secret?key=token").with_header("host", "a.example")
+  assert app.routes_info().len() == 1
+  assert app.show_routes() == "a.example GET /api/files/*name sync [Logger, Etag, Compression]"
+  assert app.explain(req) == "HEAD via GET /api/files/*name"
+  assert app.explain(http.Request { method: "POST", ..req }) == "405 allowed GET, HEAD"
+  assert app.explain(http.get("/unknown").with_header("host", "a.example")) == "404 no matching path"
+}

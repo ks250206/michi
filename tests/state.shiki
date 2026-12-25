@@ -1,0 +1,67 @@
+import michi.table
+import std.http
+import std.bytes
+
+struct Config {
+  prefix: String,
+}
+
+enum Endpoint { Read, Fail }
+
+async fn dispatch(target: Endpoint, ctx: table.StateContext[Config]) -> Result[http.Response, table.Error] effects { Async } {
+  let request = ctx.request
+  match target {
+    Read => request.text(http.StatusOk, ctx.state.prefix + request.param("id")? + ":" + request.remote_addr.unwrap_or("-")),
+    Fail => request.text(http.StatusOk, request.param("missing")?),
+  }
+}
+
+@test async fn typed_groups_and_hosts() effects { Async } {
+  let users = table.routes[Endpoint]().on("GET", "/:id{[0-9]+}", Read)
+  let api = table.routes[Endpoint]().group("/users", users)
+  let root = table.routes[Endpoint]().group("/v1", api)
+  let routes = table.routes[Endpoint]().host("api.example", root)
+  let a = table.with_state(routes, Config { prefix: "A" })
+  let b = table.with_state(routes, Config { prefix: "B" })
+  assert a.check().is_ok()
+  let req = http.get("/v1/users/42").with_header("Host", "api.example")
+  let first = await table.fetch_with_state(a, req, Some("peer"), dispatch)
+  let second = await table.fetch_with_state(b, req, None, dispatch)
+  assert bytes.from_utf8(first.body) == Ok("A42:peer")
+  assert bytes.from_utf8(second.body) == Ok("B42:-")
+  assert (await table.fetch_with_state(a, http.get(req.path).with_header("Host", "other.example"), None, dispatch)).status == 404
+}
+
+@test async fn stateful_http_semantics() effects { Async } {
+  let routes = table.routes[Endpoint]().on("GET", "/:id", Read).on("GET", "/error", Fail)
+  let app = table.with_state(routes, Config { prefix: "" })
+  let options = await table.fetch_with_state(app, http.request("OPTIONS", "/42"), None, dispatch)
+  assert options.status == 204 && options.header("allow") == Some("GET, HEAD")
+  let denied = await table.fetch_with_state(app, http.post("/42"), None, dispatch)
+  assert denied.status == 405 && denied.header("allow") == Some("GET, HEAD")
+  for pair in [("/42", 200), ("/error", 400), ("/missing/page", 404), ("/bad%2Fpath", 400)] {
+    let res = await table.fetch_with_state(app, http.request("HEAD", pair.0), None, dispatch)
+    assert res.status == pair.1 && res.body.is_empty()
+  }
+  let invalid = table.with_state(routes.on("GET", "/:other", Read), Config { prefix: "" })
+  assert invalid.check().is_err()
+  assert (await table.fetch_with_state(invalid, http.get("/42"), None, dispatch)).status == 500
+}
+
+struct Shared {
+  calls: Mutex[Int],
+}
+
+async fn counted(_target: Int, ctx: table.StateContext[Shared]) -> Result[http.Response, table.Error] effects { Async } {
+  let _ = await Mutex.with(ctx.state.calls, fn(n: Int) { (n + 1, ()) })
+  ctx.request.text(http.StatusOk, ctx.request.param("id")?)
+}
+
+@test async fn concurrent_requests_share_only_app_state() effects { Async } {
+  let calls = (await Mutex.new(0)).unwrap()
+  let app = table.with_state(table.routes[Int]().on("GET", "/:id", 1), Shared { calls })
+  let pair = await Task.join(table.fetch_with_state(app, http.get("/one"), None, counted), table.fetch_with_state(app, http.get("/two"), None, counted))
+  assert bytes.from_utf8(pair[0].body) == Ok("one")
+  assert bytes.from_utf8(pair[1].body) == Ok("two")
+  assert (await Mutex.with(calls, fn(n: Int) { (n, n) })) == Ok(2)
+}

@@ -1,0 +1,113 @@
+module validation
+
+import std.serde
+import std.bytes
+import context.{Context, Locals, Error, InvalidInput}
+import router.{Middleware}
+
+pub enum Source { JsonBody, Form(Int), Query, Path, Headers, Cookies }
+
+pub struct Fields {
+  source: String,
+  items: Array[(String, serde.Value)],
+}
+
+impl Fields {
+  pub fn invalid(self: Self, name: String) -> Error { InvalidInput(400, self.source, name) }
+  pub fn violation(self: Self, name: String) -> Error { InvalidInput(422, self.source, name) }
+
+  fn values(self: Self, name: String) -> Array[serde.Value] {
+    let mut out: Array[serde.Value] = []
+    for (k, v) in self.items {
+      if if self.source == "header" { k.to_lower() == name.to_lower() } else { k == name } {
+        out = out.push(v)
+      }
+    }
+    out
+  }
+
+  pub fn optional(self: Self, name: String) -> Result[Option[serde.Value], Error] {
+    let items = self.values(name)
+    if items.is_empty() {
+      return Ok(None)
+    }
+    if items.len() != 1 {
+      return Err(self.invalid(name))
+    }
+    Ok(Some(items[0]))
+  }
+
+  pub fn required(self: Self, name: String) -> Result[serde.Value, Error] {
+    self.optional(name)?.ok_or(self.invalid(name))
+  }
+
+  pub fn text(self: Self, name: String) -> Result[String, Error] {
+    self.required(name)?.as_string().ok_or(self.invalid(name))
+  }
+
+  pub fn many(self: Self, name: String) -> Result[Array[serde.Value], Error] {
+    if self.source != "json" {
+      return Ok(self.values(name))
+    }
+    match self.optional(name)? {
+      None => Ok([]),
+      Some(value) => value.as_array().ok_or(self.invalid(name)),
+    }
+  }
+}
+
+fn fields(source: String, pairs: Array[(String, String)]) -> Fields {
+  Fields { source, items: pairs.iter().map(fn(p: (String, String)) { (p.0, serde.Text(p.1)) }).collect() }
+}
+
+pub fn read(ctx: Context, source: Source) -> Result[Fields, Error] {
+  let req = ctx.req
+  match source {
+    JsonBody => {
+      let error = InvalidInput(400, "json", "$")
+      let raw = req.json_body().ok().ok_or(error)?
+      let obj = serde.parse_json(raw).ok().ok_or(error)?.as_object().ok_or(error)?
+      Ok(Fields { source: "json", items: obj })
+    },
+    Form(limit) => {
+      let parts = req.form(limit).ok().ok_or(InvalidInput(400, "form", "$"))?
+      let mut pairs: Array[(String, String)] = []
+      for part in parts {
+        let err = InvalidInput(400, "form", part.name)
+        if !part.filename.is_empty() {
+          return Err(err)
+        }
+        pairs = pairs.push((part.name, bytes.from_utf8(part.data).ok().ok_or(err)?))
+      }
+      Ok(fields("form", pairs))
+    },
+    Query => Ok(fields("query", req.query().ok().ok_or(InvalidInput(400, "query", "$"))?)),
+    Path => Ok(fields("path", ctx.params)),
+    Headers => Ok(fields("header", req.headers)),
+    Cookies => Ok(fields("cookie", req.cookies().ok().ok_or(InvalidInput(400, "cookie", "$"))?)),
+  }
+}
+
+pub trait Rule {
+  fn check(self: Self, fields: Fields, locals: Locals) -> Result[Locals, Error]
+}
+
+pub struct Validator {
+  source: Source,
+  rule: dyn Rule + Send + Sync,
+}
+
+pub fn check_input(source: Source, rule: dyn Rule + Send + Sync) -> Validator {
+  Validator { source, rule }
+}
+
+impl Middleware for Validator {
+  fn label(self: Self) -> String { "Validator" }
+  fn needs_body(self: Self) -> Bool {
+    match self.source { JsonBody => true, Form(_) => true, _ => false }
+  }
+  async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async } {
+    let rule = self.rule
+    rule.check(read(ctx, self.source)?, ctx.locals)
+  }
+}

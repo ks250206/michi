@@ -1,0 +1,66 @@
+import std.http
+import michi
+import michi.table
+
+struct Echo {}
+impl michi.SyncHandler for Echo {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    Ok(http.Response { body: ctx.req.body, ..http.empty(200) })
+  }
+}
+
+async fn routing(size: Int, depth: Int, count: Int) -> Result[Unit, String] effects { Async, Clock, Console, Network } {
+  let mut base = ""
+  for _ in 0..<depth { base = base + "/a" }
+  let mut routes = table.routes[Int]()
+  let mut app = michi.router().use_mw(michi.secure_headers())
+  for i in 0..<(size - 3) {
+    let path = base + "/" + i.to_string()
+    routes = routes.on("GET", path, i)
+    app = app.get_sync(path, Echo {})
+  }
+  for key in ["/static", "/params/:id", "/all/*name"] {
+    routes = routes.on("GET", base + key, 1)
+    app = app.get_sync(base + key, Echo {})
+  }
+  routes.check()?
+  app.check()?
+  for (label, path) in [("static", "/static"), ("param", "/params/1"), ("wildcard", "/all/a/b"), ("404", "/missing"), ("405", "/static"), ("middleware", "/static")] {
+    let req = http.request(if label == "405" { "POST" } else { "GET" }, base + path)
+    let mut start = 0
+    for i in 0..<(count + 5) {
+      if i == 5 { start = await Clock.monotonic_nanos()? }
+      if label == "middleware" {
+        let res = await app.fetch(req)
+        assert res.status == 200 && res.header("x-frame-options").is_some()
+      } else {
+        let status = match routes.select(req, None) {
+          table.Found(_, _) => "200",
+          table.Missing => "404",
+          table.Rejected(_) => "405",
+          _ => "unexpected",
+        }
+        assert status == (if label == "404" || label == "405" { label } else { "200" })
+      }
+    }
+    let cost = (await Clock.monotonic_nanos()? - start) / count
+    println(size.to_string() + "/" + depth.to_string() + "/" + label + " " + cost.to_string())
+  }
+  Ok(())
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
+  let args = await Cli.args()?
+  let count = args[1].to_int().unwrap()
+  if args[0] == "serve" {
+    let server = await Http.listen("127.0.0.1:18772")?
+    defer {
+      let _ = await Http.close(server)
+    }
+    return await michi.serve(server, michi.router().post_sync("/echo", Echo {}), michi.ServeConfig { count, limit: 8, .. })
+  }
+  for size in [10, 100] {
+    for depth in [1, 5] { await routing(size, depth, count)? }
+  }
+  Ok(())
+}

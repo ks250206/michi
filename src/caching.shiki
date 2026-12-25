@@ -1,0 +1,171 @@
+module caching
+
+import std.http
+import std.cache
+import std.hash
+import context.{Context, Error}
+import router.{Middleware}
+
+pub trait Store {
+  async fn lookup(self: Self, key: String, now: Int) -> Option[http.Response] effects { Async, Network }
+  async fn save(self: Self, key: String, res: http.Response, ttl: Int, now: Int) effects { Async, Network }
+  async fn invalidate(self: Self, key: String) -> Result[Unit, String] effects { Async, Network }
+  async fn invalidate_prefix(self: Self, _prefix: String) -> Result[Unit, String] effects { Async, Network } {
+    Err("store does not support invalidating all variants")
+  }
+}
+
+pub struct Memory {
+  state: Mutex[cache.TtlCache[http.Response]],
+}
+
+impl Store for Memory {
+  async fn lookup(self: Self, key: String, now: Int) -> Option[http.Response] effects { Async } {
+    (await Mutex.with(self.state, fn(c: cache.TtlCache[http.Response]) {
+      let (hit, next) = c.get(key, now)
+      (next, hit)
+    })).unwrap_or(None)
+  }
+  async fn save(self: Self, key: String, res: http.Response, ttl: Int, now: Int) effects { Async } {
+    let _ = await Mutex.with(self.state, fn(c: cache.TtlCache[http.Response]) {
+      (c.put(key, res, ttl, now).unwrap_or(c), ())
+    })
+  }
+  async fn invalidate_prefix(self: Self, prefix: String) -> Result[Unit, String] effects { Async } {
+    await Mutex.with(self.state, fn(c: cache.TtlCache[http.Response]) {
+      let mut next = c
+      for key in c.keys(0) {
+        if key.starts_with(prefix) { next = next.remove(key) }
+      }
+      (next, ())
+    })
+  }
+  async fn invalidate(self: Self, key: String) -> Result[Unit, String] effects { Async } {
+    await Mutex.with(self.state, fn(c: cache.TtlCache[http.Response]) { (c.remove(key), ()) })
+  }
+}
+
+pub struct Shared {
+  ttl_ms: Int,
+  vary: Array[String],
+  store: dyn Store + Send + Sync,
+}
+
+pub fn shared(ttl_ms: Int, store: dyn Store + Send + Sync) -> Result[Shared, String] {
+  if ttl_ms < 1 {
+    return Err("expected positive TTL")
+  }
+  Ok(Shared { ttl_ms, store, vary: ["accept-encoding", "accept-language", "origin"] })
+}
+
+pub async fn memory(ttl_ms: Int, capacity: Int) -> Result[Shared, String] effects { Async } {
+  let state = await Mutex.new(cache.ttl_cache[http.Response](capacity)?)?
+  shared(ttl_ms, Memory { state })
+}
+
+// Include the raw query and both authority fields even when Vary omits them.
+fn prefix_for(req: http.Request) -> Option[String] {
+  let raw = Json.encode([[req.path], req.header_values("host"), req.header_values(":authority")]).ok()?
+  Some(hash.sha256_text(raw).ok()? + ":")
+}
+
+fn key_for(req: http.Request, vary: Array[String]) -> Option[String] {
+  if req.method != "GET" || !req.body.is_empty() {
+    return None
+  }
+  for (name, _) in req.headers {
+    let lower = name.to_lower()
+    if lower.starts_with("if-") || ["authorization", "proxy-authorization", "cookie", "range", "cache-control", "pragma", "x-api-key", "upgrade"].contains(lower) {
+      return None
+    }
+  }
+  let mut fields: Array[(String, Array[String])] = []
+  for name in vary { fields = fields.push((name, req.header_values(name))) }
+  let raw = Json.encode(fields).ok()?
+  Some(prefix_for(req)? + hash.sha256_text(raw).ok()?)
+}
+
+fn shareable_headers(res: http.Response, vary: Array[String]) -> Bool {
+  for (name, _) in res.headers {
+    let key = name.to_lower()
+    // A RequestId inside the cache must be regenerated for each call.
+    if key.starts_with("x-") && key.ends_with("-id") {
+      return false
+    }
+  }
+  for token in res.header_values("vary").join(",").to_lower().split(",") {
+    let name = token.trim()
+    if name == "*" || (!name.is_empty() && name != "host" && !vary.contains(name)) {
+      return false
+    }
+  }
+  true
+}
+
+impl Shared {
+  pub fn vary_on(self: Self, extra: Array[String]) -> Self {
+    let mut vary = self.vary
+    for name in extra {
+      let key = name.trim().to_lower()
+      if !key.is_empty() && !vary.contains(key) { vary = vary.push(key) }
+    }
+    Shared { vary: vary.sorted(), ..self }
+  }
+  pub async fn invalidate_all(self: Self, req: http.Request) -> Result[Unit, String] effects { Async, Network } {
+    let store = self.store
+    await store.invalidate_prefix(prefix_for(req).ok_or("invalid cache path")?)
+  }
+
+  pub async fn invalidate(self: Self, req: http.Request) -> Result[Unit, String] effects { Async, Network } {
+    let store = self.store
+    await store.invalidate(key_for(req, self.vary).ok_or("uncacheable request")?)
+  }
+}
+
+impl Middleware for Shared {
+  fn label(self: Self) -> String { "Shared" }
+  fn needs_body(self: Self) -> Bool { true }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock, Network } {
+    let Some(key) = key_for(ctx.req, self.vary) else {
+      return Ok(None)
+    }
+    let Ok(now) = await Clock.monotonic_nanos() else {
+      return Ok(None)
+    }
+    let store = self.store
+    let hit = await store.lookup(key, now / 1000000)
+    if let Some(reply) = hit {
+      if !shareable_headers(reply, self.vary) {
+        return Ok(None)
+      }
+    }
+    Ok(hit)
+  }
+  async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async, Clock, Network } {
+    let Some(key) = key_for(ctx.req, self.vary) else {
+      return res
+    }
+    if res.status != 200 || res.header("set-cookie").is_some() || res.header("age").is_some() || !shareable_headers(res, self.vary) {
+      return res
+    }
+    let raw = res.header_values("cache-control").join(",").to_lower()
+    let Ok(cc) = cache.parse_cache_control(raw) else {
+      return res
+    }
+    if !cc.is_public || !cc.is_shared_cacheable() || cc.no_cache || raw.contains("private") || raw.contains("no-cache") || raw.contains("no-store") {
+      return res
+    }
+    let Ok(now) = await Clock.monotonic_nanos() else {
+      return res
+    }
+    let mut ttl = self.ttl_ms
+    if let Some(seconds) = cc.s_maxage.or(cc.max_age) {
+      if seconds <= ttl / 1000 { ttl = seconds * 1000 }
+    }
+    if ttl > 0 {
+      let store = self.store
+      await store.save(key, res, ttl, now / 1000000)
+    }
+    res
+  }
+}

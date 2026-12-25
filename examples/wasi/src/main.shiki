@@ -1,0 +1,36 @@
+import std.http
+import michi.table
+
+struct Config { greeting: String }
+
+enum Page { Hello, Item, Admin, Private }
+
+async fn dispatch(page: Page, ctx: table.StateContext[Config]) -> Result[http.Response, table.Error] effects { Async } {
+  match page {
+    Private => {
+      if ctx.request.bearer_token() != Some("demo-only") {
+        return Ok(http.empty(401).with_header("www-authenticate", "Bearer"))
+      }
+      ctx.request.text(http.StatusOk, "accepted")
+    },
+    Admin => ctx.request.text(http.StatusOk, "admin"),
+    Item => ctx.request.text(http.StatusOk, ctx.request.param("id")?),
+    Hello => {
+      let name = ctx.request.param_opt("name").unwrap_or("world")
+      ctx.request.text(http.StatusOk, ctx.state.greeting + ", " + name)
+    },
+  }
+}
+
+pub async fn handle(req: http.Request, _scheme: String, authority: String) -> Result[http.Response, String] effects { Async } {
+  let admin = table.routes[Page]().on("GET", "/hello", Admin)
+  let routes = table.routes[Page]()
+    .on("GET", "/hello/:name?", Hello)
+    .on("GET", "/private", Private)
+    .on("GET", "/items/:id{[0-9]+}", Item)
+    .host("admin.example", admin)
+  let app = table.with_state(routes, Config { greeting: "Hello" })
+  app.check()?
+  let res = await table.fetch_with_state(app, req.with_header(":authority", authority), None, dispatch)
+  Ok(res.with_header("x-michi", "table"))
+}

@@ -1,0 +1,38 @@
+module rpc
+
+import router.{Router}
+import std.web
+import std.url
+import std.http
+
+pub enum Failure {
+  Encode(String),
+  TransportError(String),
+  Unexpected(http.Response),
+  Decode(String),
+}
+
+pub trait Transport {
+  async fn send(self: Self, req: http.Request) -> Result[http.Response, String] effects { Async, Clock, Network, Console }
+}
+
+pub struct Local { pub app: Router }
+impl Transport for Local {
+  async fn send(self: Self, req: http.Request) -> Result[http.Response, String] effects { Async, Clock, Network, Console } {
+    Ok(await self.app.fetch(req))
+  }
+}
+
+pub struct Remote { pub address: String }
+impl Transport for Remote {
+  async fn send(self: Self, req: http.Request) -> Result[http.Response, String] effects { Async, Network } {
+    await web.request(self.address, req)
+  }
+}
+
+pub fn segment(value: String) -> Result[String, String] {
+  if ["", ".", ".."].contains(value) || value.contains("/") || value.contains("\\") {
+    return Err("invalid path segment")
+  }
+  url.encode(value)
+}

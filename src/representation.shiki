@@ -1,0 +1,143 @@
+module representation
+
+import std.http
+import std.cache
+import std.hash
+import std.compress
+import std.regex
+import context.{Context}
+import router.{Middleware}
+
+fn without(res: http.Response, names: Array[String]) -> http.Response {
+  let mut headers: Array[(String, String)] = []
+  for pair in res.headers {
+    if !names.contains(pair.0.to_lower()) { headers = headers.push(pair) }
+  }
+  http.Response { headers, ..res }
+}
+
+fn vary(res: http.Response) -> http.Response {
+  for token in res.header_values("vary").join(",").to_lower().split(",") {
+    if ["*", "accept-encoding"].contains(token.trim()) {
+      return res
+    }
+  }
+  res.with_header("vary", "Accept-Encoding")
+}
+
+fn quality(raw: String) -> Int {
+  if !regex.is_match("^(0(\\.[0-9]{0,3})?|1(\\.0{0,3})?)$", raw).unwrap_or(false) {
+    return 0
+  }
+  if raw.starts_with("1") {
+    return 1000
+  }
+  let parts = raw.split(".")
+  if parts.len() == 1 {
+    return 0
+  }
+  let frac = parts[1]
+  frac.to_int().unwrap_or(0) * (if frac.len() == 1 { 100 } else if frac.len() == 2 { 10 } else { 1 })
+}
+
+fn accepts(req: http.Request) -> Bool {
+  let mut gzip = -1
+  let mut wildcard = 0
+  let mut identity = 0
+  for token in req.header_values("accept-encoding").join(",").to_lower().split(",") {
+    let fields = token.split(";")
+    let mut q = 1000
+    if fields.len() > 1 {
+      let p = fields[1].trim().split("=")
+      q = if fields.len() == 2 && p.len() == 2 && p[0].trim() == "q" { quality(p[1].trim()) } else { 0 }
+    }
+    match fields[0].trim() {
+      "gzip" => { gzip = q },
+      "*" => { wildcard = q },
+      "identity" => { identity = q },
+      _ => (),
+    }
+  }
+  let weight = if gzip < 0 { wildcard } else { gzip }
+  weight > 0 && weight >= identity
+}
+
+pub struct Compression {
+  pub min_bytes: Int = 1024,
+  pub enabled: Bool = true,
+}
+
+pub fn gzip() -> Compression { Compression { .. } }
+
+fn eligible(ctx: Context, res: http.Response) -> Bool {
+  if res.status != 200 || res.body.is_empty() || res.header("content-encoding").is_some() || res.header("content-range").is_some() {
+    return false
+  }
+  if ctx.header("authorization").is_some() || ctx.header("cookie").is_some() || res.header("set-cookie").is_some() {
+    return false
+  }
+  let cc = res.header_values("cache-control").join(",").to_lower()
+  if cc.contains("no-transform") || cc.contains("private") || cc.contains("no-store") {
+    return false
+  }
+  let media = res.header("content-type").unwrap_or("").split(";")[0].trim().to_lower()
+  media != "text/event-stream" && (media.starts_with("text/") || media.ends_with("+json") || ["application/json", "application/javascript", "application/xml", "image/svg+xml"].contains(media))
+}
+
+impl Middleware for Compression {
+  fn needs_response_body(self: Self) -> Bool { true }
+  fn label(self: Self) -> String { "Compression" }
+  async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    if !self.enabled || res.body.len() < self.min_bytes || !eligible(ctx, res) {
+      return res
+    }
+    let reply = vary(res)
+    if !accepts(ctx.req) {
+      return reply
+    }
+    let Ok(body) = compress.gzip_compress(res.body) else {
+      return reply
+    }
+    let mut changed = without(reply, ["content-length", "etag", "content-md5", "digest", "content-digest"])
+    if let Some(tag) = res.header("etag") {
+      changed = changed.with_header("etag", if tag.starts_with("W/") { tag } else { "W/" + tag })
+    }
+    http.Response { body, ..changed }.with_header("content-encoding", "gzip").with_header("content-length", body.len().to_string())
+  }
+}
+
+pub struct Etag {}
+pub fn etag() -> Etag { Etag {} }
+
+impl Middleware for Etag {
+  fn needs_response_body(self: Self) -> Bool { true }
+  fn label(self: Self) -> String { "Etag" }
+  async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    if res.status != 200 || !["GET", "HEAD"].contains(ctx.req.method) || res.header("content-range").is_some() {
+      return res
+    }
+    let mut reply = res
+    if res.header("etag").is_none() {
+      let Ok(digest) = hash.sha256(res.body) else {
+        return res
+      }
+      reply = res.with_header("etag", "\"" + digest + "\"")
+    }
+    reply
+  }
+
+  fn finish_body(self: Self, ctx: Context, reply: http.Response) -> http.Response {
+    if reply.status != 200 || !["GET", "HEAD"].contains(ctx.req.method) || reply.header("content-range").is_some() {
+      return reply
+    }
+    let Some(tag) = reply.header("etag") else {
+      return reply
+    }
+    let condition = ctx.req.header_values("if-none-match").join(",")
+    if cache.etag_matches(condition, tag) {
+      let meta = without(reply, ["content-length", "transfer-encoding"])
+      return http.Response { status: 304, body: [], ..meta }
+    }
+    reply
+  }
+}

@@ -1,0 +1,198 @@
+module context
+
+import std.http
+import std.bytes
+
+pub enum Error {
+  BadRequest(String),
+  Unauthorized(String),
+  Forbidden(String),
+  NotFound(String),
+  MethodNotAllowed(Array[String]),
+  PayloadTooLarge(String),
+  UnprocessableEntity(String),
+  InvalidInput(Int, String, String),
+  Internal(String),
+  HttpError(Int, String),
+}
+
+// std.io.read_to_end reports its configured cap separately from read errors.
+pub fn read_error(message: String) -> Error {
+  if message == "read limit exceeded" || (message.starts_with("HTTP stream exceeds ") && message.ends_with(" bytes")) {
+    return PayloadTooLarge("Payload Too Large")
+  }
+  BadRequest("Invalid request body")
+}
+
+pub fn default_error(error: Error) -> http.Response {
+  let (status, message) = match error {
+    BadRequest(s) => (400, s),
+    Unauthorized(s) => (401, s),
+    Forbidden(s) => (403, s),
+    NotFound(s) => (404, s),
+    MethodNotAllowed(methods) => {
+      return http.empty(405).with_header("allow", methods.join(", "))
+    },
+    PayloadTooLarge(s) => (413, s),
+    UnprocessableEntity(s) => (422, s),
+    InvalidInput(code, source, field) => (code, "invalid " + source + " field " + field),
+    Internal(_) => (500, "Internal Server Error"),
+    HttpError(code, s) => (code, s),
+  }
+  http.text(status, message).unwrap_or(http.empty(500))
+}
+
+pub fn validate[T](result: Result[T, String]) -> Result[T, Error] {
+  match result {
+    Ok(value) => Ok(value),
+    Err(message) => Err(UnprocessableEntity(message)),
+  }
+}
+
+fn input[T](result: Result[T, String]) -> Result[T, Error] {
+  match result {
+    Ok(value) => Ok(value),
+    Err(message) => Err(BadRequest(message)),
+  }
+}
+
+fn output[T](result: Result[T, String]) -> Result[T, Error] {
+  match result {
+    Ok(value) => Ok(value),
+    Err(message) => Err(Internal(message)),
+  }
+}
+
+fn find(pairs: Array[(String, String)], name: String) -> Option[String] {
+  for pair in pairs {
+    if pair.0 == name {
+      return Some(pair.1)
+    }
+  }
+  None
+}
+
+// Keep the conversion functions concrete at the call site. The compiler
+// need not resolve a generic Codec or an associated function across modules.
+pub struct LocalKey[T] {
+  name: String,
+  encode: fn(T) -> Result[String, String],
+  decode: fn(String) -> Result[T, String],
+}
+
+pub fn local_key[T](name: String, encode: fn(T) -> Result[String, String], decode: fn(String) -> Result[T, String]) -> LocalKey[T] {
+  LocalKey { name, encode, decode }
+}
+
+pub fn string_key(name: String) -> LocalKey[String] {
+  local_key(name, fn(s: String) { Json.encode(s) }, fn(raw: String) -> Result[String, String] { Json.decode(raw) })
+}
+
+pub fn int_key(name: String) -> LocalKey[Int] {
+  local_key(name, fn(n: Int) { Json.encode(n) }, fn(raw: String) -> Result[Int, String] { Json.decode(raw) })
+}
+
+pub fn bool_key(name: String) -> LocalKey[Bool] {
+  local_key(name, fn(b: Bool) { Json.encode(b) }, fn(raw: String) -> Result[Bool, String] { Json.decode(raw) })
+}
+
+pub struct Locals {
+  values: Map[String, String],
+}
+
+pub fn set_local[T](locals: Locals, key: LocalKey[T], value: T) -> Result[Locals, Error] {
+  if locals.values.get(key.name).is_some() {
+    return Err(Internal("request local already set: " + key.name))
+  }
+  let encode = key.encode
+  let raw = output(encode(value))?
+  Ok(Locals { values: locals.values.insert(key.name, raw) })
+}
+
+pub fn get_local[T](locals: Locals, key: LocalKey[T]) -> Result[Option[T], Error] {
+  let Some(raw) = locals.values.get(key.name) else {
+    return Ok(None)
+  }
+  let decode = key.decode
+  Ok(Some(output(decode(raw))?))
+}
+
+pub struct Context {
+  pub req: http.Request,
+  pub params: Array[(String, String)],
+  pub remote_addr: Option[String],
+  pub locals: Locals = Locals { values: Map.new() },
+}
+
+impl Context {
+  pub fn param_opt(self: Self, name: String) -> Option[String] {
+    find(self.params, name)
+  }
+
+  pub fn param(self: Self, name: String) -> Result[String, Error] {
+    match self.param_opt(name) {
+      Some(value) => Ok(value),
+      None => Err(BadRequest("missing parameter " + name)),
+    }
+  }
+
+  pub fn param_int(self: Self, name: String) -> Result[Int, Error] {
+    let raw = self.param(name)?
+    match raw.to_int() {
+      Some(value) => Ok(value),
+      None => Err(BadRequest("expected integer " + name)),
+    }
+  }
+
+  pub fn query(self: Self) -> Result[Array[(String, String)], Error] { input(self.req.query()) }
+  pub fn query_param(self: Self, name: String) -> Option[String] { find(self.query().unwrap_or([]), name) }
+  pub fn header(self: Self, name: String) -> Option[String] { self.req.header(name) }
+  pub fn cookies(self: Self) -> Result[Array[(String, String)], Error] { input(self.req.cookies()) }
+  pub fn cookie(self: Self, name: String) -> Option[String] { find(self.cookies().unwrap_or([]), name) }
+
+  pub fn bearer_token(self: Self) -> Option[String] {
+    let values = self.req.header_values("authorization")
+    if values.len() != 1 {
+      return None
+    }
+    let parts = values[0].split(" ")
+    if parts.len() == 2 && parts[0].to_lower() == "bearer" && !parts[1].is_empty() {
+      return Some(parts[1])
+    }
+    None
+  }
+
+  pub fn text_body(self: Self) -> Result[String, Error] { input(bytes.from_utf8(self.req.body)) }
+  pub fn form(self: Self, limit: Int) -> Result[Array[http.Part], Error] { input(self.req.form(limit)) }
+  pub fn text(self: Self, status: http.StatusCode, body: String) -> Result[http.Response, Error] {
+    output(status.text(body))
+  }
+  pub fn html(self: Self, status: http.StatusCode, body: String) -> Result[http.Response, Error] {
+    output(status.html(body))
+  }
+  pub fn empty(self: Self, status: http.StatusCode) -> Result[http.Response, Error] {
+    Ok(status.empty())
+  }
+  pub fn redirect(self: Self, status: http.StatusCode, location: String) -> Result[http.Response, Error] {
+    output(status.redirect(location))
+  }
+}
+
+pub fn json_body[T: Codec](ctx: Context) -> Result[T, Error] {
+  let raw = input(ctx.req.json_body())?
+  let decoded: Result[T, String] = Json.decode(raw)
+  input(decoded)
+}
+
+pub fn json[T: Codec](status: http.StatusCode, value: T) -> Result[http.Response, Error] {
+  match Json.encode(value) {
+    Ok(raw) => output(status.json(raw)),
+    Err(message) => Err(Internal(message)),
+  }
+}
+
+// Keep the Codec dictionary at a top-level function boundary (ADR 0204).
+pub async fn with_json[T: Codec](ctx: Context, handler: async fn(Context, T) -> Result[http.Response, Error] effects { Async | e }) -> Result[http.Response, Error] effects { Async | e } {
+  let value = json_body[T](ctx)?
+  await handler(ctx, value)
+}

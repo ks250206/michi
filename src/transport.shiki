@@ -1,0 +1,33 @@
+module transport
+
+import std.http
+import std.web
+
+pub struct ServeConfig {
+  pub count: Int = 0,
+  pub limit: Int = 8,
+  pub max_connections: Option[Int] = None,
+  pub max_h2_streams: Option[Int] = None,
+  pub response_timeout_ms: Option[Int] = None,
+  pub body_limit: Int = 65536,
+}
+
+impl ServeConfig {
+  pub fn options(self: Self) -> web.ServeOptions {
+    web.ServeOptions { count: self.count, limit: self.limit, max_connections: self.max_connections, max_h2_streams: self.max_h2_streams, response_timeout_ms: self.response_timeout_ms }
+  }
+}
+
+pub async fn events(item: web.StreamIncoming, messages: Array[http.ServerEvent]) -> Result[Unit, String] effects { Async, Network } {
+  let body = await web.respond_events(item, web.stream_options())?
+  defer {
+    let _ = await Io.close(body)
+  }
+  for message in messages { await web.send_event(body, message)? }
+  Ok(())
+}
+
+// Inspect the headers before deciding whether to consume a body or upgrade.
+pub fn request(item: web.StreamIncoming) -> http.Request {
+  http.Request { method: item.method, path: item.path, headers: item.headers, body: [] }
+}

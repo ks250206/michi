@@ -1,0 +1,232 @@
+module table
+
+import std.http
+import trie
+import host
+pub import context.{Context, Locals, LocalKey, local_key, string_key, int_key, bool_key, set_local, get_local, Error, default_error, json, json_body, with_json}
+import context.{BadRequest, MethodNotAllowed, NotFound, Internal}
+
+pub struct Entry[T] {
+  pub method: String,
+  pub path: String,
+  pub target: T,
+}
+
+pub struct Table[T] {
+  tree: trie.Trie,
+  hosts: Map[String, (trie.Trie, Array[Entry[T]])],
+  pub entries: Array[Entry[T]],
+  pub problem: Option[String],
+}
+
+pub fn routes[T]() -> Table[T] {
+  Table { tree: trie.empty(), hosts: Map.new(), entries: [], problem: None }
+}
+
+pub enum Selection[T] {
+  Found(T, Context),
+  Missing,
+  Rejected(Error),
+  Automatic(http.Response, Option[T]),
+}
+
+impl[T] Table[T] {
+  pub fn on(self: Self, method: String, path: String, target: T) -> Self {
+    if self.problem.is_some() {
+      return self
+    }
+    match trie.insert(self.tree, method, path, self.entries.len()) {
+      Ok(tree) => Table { tree, entries: self.entries.push(Entry { method, path, target }), ..self },
+      Err(message) => Table { problem: Some(message), ..self },
+    }
+  }
+
+  pub fn sites(self: Self) -> Array[(String, Array[Entry[T]])] {
+    let mut out = [("*", self.entries)]
+    for name in self.hosts.keys().collect().sorted() {
+      out = out.push((name, self.hosts.get(name).unwrap().1))
+    }
+    out
+  }
+
+  pub fn has_hosts(self: Self) -> Bool { self.hosts.len() > 0 }
+
+  pub fn host(self: Self, name: String, sub: Self) -> Self {
+    if self.problem.is_some() {
+      return self
+    }
+    if sub.problem.is_some() {
+      return Table { problem: sub.problem, ..self }
+    }
+    if sub.has_hosts() {
+      return Table { problem: Some("host routers cannot be nested"), ..self }
+    }
+    let key = match host.registration(name) {
+      Ok(value) => value,
+      Err(_) => {
+        return Table { problem: Some("invalid route host: " + name), ..self }
+      },
+    }
+    if self.hosts.get(key).is_some() {
+      return Table { problem: Some("duplicate route host: " + name), ..self }
+    }
+    Table { hosts: self.hosts.insert(key, (sub.tree, sub.entries)), ..self }
+  }
+
+  pub fn group(self: Self, prefix: String, sub: Self) -> Self {
+    if sub.has_hosts() {
+      return Table { problem: Some("group routes before binding a host"), ..self }
+    }
+    if sub.problem.is_some() {
+      return Table { problem: sub.problem, ..self }
+    }
+    let mut app = self
+    for route in sub.entries {
+      app = app.on(route.method, trie.mount(prefix, route.path), route.target)
+    }
+    app
+  }
+
+  pub fn reject(self: Self, reason: String) -> Self {
+    if self.problem.is_some() {
+      return self
+    }
+    Table { problem: Some(reason), ..self }
+  }
+
+  pub fn check(self: Self) -> Result[Unit, String] {
+    match self.problem {
+      Some(message) => Err(message),
+      None => Ok(()),
+    }
+  }
+
+  pub fn select(self: Self, req: http.Request, peer: Option[String]) -> Selection[T] {
+    self.select_with_context(req, peer).0
+  }
+
+  // Middleware needs the requested method's captures even when an OPTIONS
+  // response is automatic. Keep the public Selection variants unchanged.
+  pub fn select_with_context(self: Self, req: http.Request, peer: Option[String]) -> (Selection[T], Context) {
+    let base = Context { req, params: [], remote_addr: peer, .. }
+    if let Some(message) = self.problem {
+      return (Rejected(Internal(message)), base)
+    }
+    // Commit to one host before path/method selection. A miss on a
+    // registered host must never retry the default tree.
+    let mut tree = self.tree
+    let mut entries = self.entries
+    if self.has_hosts() {
+      let key = match host.request(req) {
+        Ok(name) => name,
+        Err(_) => {
+          return (Rejected(BadRequest("invalid request authority")), base)
+        },
+      }
+      if let Some(site) = self.hosts.get(key) {
+        tree = site.0
+        entries = site.1
+      }
+    }
+    let parts = match trie.decode(http.path_only(req)) {
+      Ok(values) => values,
+      Err(message) => {
+        return (Rejected(BadRequest(message)), base)
+      },
+    }
+    let methods = match trie.try_lookup(tree, parts) {
+      Ok(Some(found)) => found,
+      Ok(None) => {
+        return (Missing, base)
+      },
+      Err(message) => {
+        return (Rejected(BadRequest(message)), base)
+      },
+    }
+    let mut selected = methods.get(req.method)
+    if selected.is_none() && req.method == "HEAD" { selected = methods.get("GET") }
+    if selected.is_none() { selected = methods.get("*") }
+    if let Some(index) = selected {
+      let entry = entries[index]
+      let ctx = Context { params: trie.captures(entry.path, parts), ..base }
+      return (Found(entry.target, ctx), ctx)
+    }
+    let mut allow = methods.keys().collect()
+    if methods.get("GET").is_some() && methods.get("HEAD").is_none() { allow = allow.push("HEAD") }
+    let sorted = allow.sorted()
+    if req.method == "OPTIONS" {
+      let res = http.empty(204).with_header("allow", sorted.join(", "))
+      // Select the target's middleware for a CORS preflight.
+      let target = req.header("access-control-request-method").unwrap_or("GET")
+      let mut index = methods.get(target)
+      if target == "HEAD" && index.is_none() { index = methods.get("GET") }
+      if let Some(i) = index {
+        let entry = entries[i]
+        let ctx = Context { params: trie.captures(entry.path, parts), ..base }
+        return (Automatic(res, Some(entry.target)), ctx)
+      }
+      return (Automatic(res, None), base)
+    }
+    (Rejected(MethodNotAllowed(sorted)), base)
+  }
+
+  // Resolve the cases that need no user dispatch for both fetch APIs.
+  fn resolve(self: Self, req: http.Request, peer: Option[String]) -> Result[(T, Context), http.Response] {
+    match self.select(req, peer) {
+      Found(target, ctx) => Ok((target, ctx)),
+      Rejected(error) => Err(complete(req, Err(error))),
+      Automatic(reply, _) => Err(reply),
+      Missing => Err(complete(req, Err(NotFound("Not Found")))),
+    }
+  }
+}
+
+fn complete(req: http.Request, result: Result[http.Response, Error]) -> http.Response {
+  let res = match result {
+    Ok(reply) => reply,
+    Err(error) => default_error(error),
+  }
+  if req.method == "HEAD" { http.Response { body: [], ..res } } else { res }
+}
+
+// Pass a named callback directly to keep dispatch static on compiled targets.
+pub async fn fetch[T](app: Table[T], req: http.Request, peer: Option[String], handle: async fn(T, Context) -> Result[http.Response, Error] effects { Async | e }) -> http.Response effects { Async | e } {
+  match app.resolve(req, peer) {
+    Ok((target, ctx)) => complete(req, await handle(target, ctx)),
+    Err(reply) => reply,
+  }
+}
+
+// Configuration belongs to the application. The request (including its
+// path captures and peer) is constructed afresh by the route table.
+pub struct StateContext[S] {
+  pub state: S,
+  pub request: Context,
+}
+
+pub struct App[S, T] {
+  routes: Table[T],
+  state: S,
+}
+
+// Bind once, after groups and hosts have been assembled.
+pub fn with_state[S: Send + Sync, T](routes: Table[T], state: S) -> App[S, T] {
+  App { routes, state }
+}
+
+impl[S, T] App[S, T] {
+  pub fn check(self: Self) -> Result[Unit, String] { self.routes.check() }
+
+  // The error branch is a complete HTTP response, including automatic OPTIONS.
+  pub fn select(self: Self, req: http.Request, peer: Option[String]) -> Result[(T, StateContext[S]), http.Response] {
+    let (target, request) = self.routes.resolve(req, peer)?
+    Ok((target, StateContext { state: self.state, request }))
+  }
+}
+
+pub async fn fetch_with_state[S, T](app: App[S, T], req: http.Request, peer: Option[String], handle: async fn(T, StateContext[S]) -> Result[http.Response, Error] effects { Async | e }) -> http.Response effects { Async | e } {
+  match app.select(req, peer) {
+    Ok((target, ctx)) => complete(req, await handle(target, ctx)),
+    Err(reply) => reply,
+  }
+}

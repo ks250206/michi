@@ -1,0 +1,148 @@
+import michi
+import std.http
+import std.bytes
+
+struct Echo {
+  name: String,
+}
+
+impl michi.Handler for Echo {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let value = ctx.param(self.name)?
+    ctx.text(http.StatusOk, value)
+  }
+}
+
+struct Health {}
+
+impl michi.SyncHandler for Health {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, "ok")
+  }
+}
+
+fn app() -> michi.Router {
+  let users = michi.router()
+    .get("/*rest", Echo { name: "rest" })
+    .get("/:id", Echo { name: "id" })
+    .get_sync("/me", Health {})
+    .post_sync("/me", Health {})
+    .get_sync("/", Health {})
+  michi.router().group("//api///", michi.router().nest("users/", users))
+}
+
+@test async fn precedence() effects { Async, Clock, Network, Console } {
+  let api = app()
+  assert api.check().is_ok()
+  let me = await api.fetch(http.get("/api/users/me"))
+  assert bytes.from_utf8(me.body) == Ok("ok")
+  let id = await api.fetch(http.get("/api/users/a%20b?x=1"))
+  assert bytes.from_utf8(id.body) == Ok("a b")
+  let tail = await api.fetch(http.get("/api/users/me/details"))
+  assert bytes.from_utf8(tail.body) == Ok("me/details")
+  assert (await api.fetch(http.get("/api/users"))).status == 200
+  assert (await api.fetch(http.get("/api/users/%2F"))).status == 400
+  assert (await api.fetch(http.get("/api/users/%zz"))).status == 400
+}
+
+@test async fn methods() effects { Async, Clock, Network, Console } {
+  let api = app()
+  let rejected = await api.fetch(http.delete("/api/users/me"))
+  assert rejected.status == 405
+  assert rejected.header("allow") == Some("GET, HEAD, POST")
+  let head = await api.fetch(http.request("HEAD", "/api/users/me"))
+  assert head.status == 200 && head.body.is_empty()
+  assert head.header("content-type").is_some()
+  assert (await api.fetch(http.request("OPTIONS", "/api/users/me"))).status == 204
+  assert (await api.fetch(http.get("/missing"))).status == 404
+}
+
+@test fn conflicts() {
+  let api = michi.router().get_sync("/:x", Health {})
+  assert api.get_sync("/:y", Health {}).check().is_err()
+  assert api.get_sync("/*x/more", Health {}).check().is_err()
+  assert api.get_sync("/:x/:x", Health {}).check().is_err()
+  assert api.post_sync("/:y", Health {}).check().is_ok()
+}
+
+@test async fn strict_and_fallback() effects { Async, Clock, Network, Console } {
+  let api = michi.router()
+    .get_sync("/exact", Health {})
+    .get_sync("/fixed/other", Health {})
+    .get("/:value/item", Echo { name: "value" })
+    .any_sync("/any", Health {})
+  let reply = await api.fetch(http.get("/fixed/item"))
+  assert bytes.from_utf8(reply.body) == Ok("fixed")
+  assert (await api.fetch(http.get("/exact/"))).status == 404
+  assert (await api.fetch(http.request("CUSTOM", "/any"))).status == 200
+}
+
+@test fn context_values() {
+  let req = http.get("/users/42?page=3").with_header("cookie", "a=1; b=2").with_header("authorization", "bearer test")
+  let ctx = michi.Context { req, params: [("id", "42")], remote_addr: None, .. }
+  assert ctx.param_int("id").unwrap() == 42
+  assert ctx.param_int("other").is_err()
+  assert ctx.bearer_token() == Some("test")
+  assert ctx.query_param("page") == Some("3")
+  assert ctx.cookie("b") == Some("2")
+  let err = michi.default_error(michi.Internal("private debug info"))
+  assert err.status == 500
+  assert bytes.from_utf8(err.body) == Ok("Internal Server Error")
+}
+
+@test fn config_mapping() {
+  let config = michi.ServeConfig { count: 1, limit: 40, max_connections: Some(64), max_h2_streams: Some(24), response_timeout_ms: Some(20000), .. }
+  let opts = config.options()
+  assert opts.limit == 40 && opts.count == 1
+  assert opts.max_connections == Some(64)
+  assert opts.max_h2_streams == Some(24)
+  assert opts.response_timeout_ms == Some(20000)
+}
+
+struct Posts {}
+
+impl michi.SyncHandler for Posts {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, ctx.param_opt("id").unwrap_or("list"))
+  }
+}
+
+@test async fn optional_tail() effects { Async, Clock, Network, Console } {
+  let api = michi.router().get_sync("/posts/:id?", Posts {}).get_sync("/posts/new", Health {})
+  assert api.check().is_ok()
+  let list = await api.fetch(http.get("/posts?id=42"))
+  assert bytes.from_utf8(list.body) == Ok("list")
+  let detail = await api.fetch(http.get("/posts/42?sort=asc"))
+  assert bytes.from_utf8(detail.body) == Ok("42")
+  let literal = await api.fetch(http.get("/posts/new"))
+  assert bytes.from_utf8(literal.body) == Ok("ok")
+  assert (await api.fetch(http.get("/posts/"))).status == 404
+  assert (await api.fetch(http.get("/posts/42/"))).status == 404
+  assert (await api.fetch(http.get("/posts/42/more"))).status == 404
+  for path in ["/posts", "/posts/42"] {
+    let head = await api.fetch(http.request("HEAD", path))
+    assert head.status == 200 && head.body.is_empty()
+    let rejected = await api.fetch(http.post(path))
+    assert rejected.status == 405 && rejected.header("allow") == Some("GET, HEAD")
+  }
+}
+
+@test fn optional_conflicts() {
+  let optional = michi.router().get_sync("/posts/:id?", Posts {})
+  assert optional.check().is_ok()
+  for path in ["/posts", "/posts/:slug", "/posts/:key?"] {
+    assert optional.get_sync(path, Health {}).check().is_err()
+    let explicit = michi.router().get_sync(path, Health {})
+    assert explicit.get_sync("/posts/:id?", Posts {}).check().is_err()
+    assert optional.post_sync(path, Health {}).check().is_ok()
+  }
+  for path in ["/:id?/edit", "/:id?/:other?", "/:id/:id?", "/:?", "/:id??", "/posts?", "/posts?sort=asc", "/*path?"] {
+    assert michi.router().get_sync(path, Health {}).check().is_err()
+  }
+}
+
+@test async fn method_mismatch_keeps_static_path() effects { Async, Clock, Network, Console } {
+  let app = michi.router().get_sync("/items/new", Health {}).post_sync("/items/:id", Health {})
+  let res = await app.fetch(http.post("/items/new"))
+  assert res.status == 405 && res.header("allow") == Some("GET, HEAD")
+}

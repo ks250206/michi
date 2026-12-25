@@ -1,0 +1,117 @@
+import michi
+import michi.proxy
+import michi.caching
+import std.http
+import std.web
+import std.bytes
+
+struct Origin {}
+impl michi.Handler for Origin {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock } {
+    if ctx.req.path == "/v1/slow" {
+      let _ = await Task.sleep(500)
+    }
+    assert ctx.header("authorization").is_none() && ctx.header("x-forwarded-for").is_none()
+    let body = ctx.req.method + ctx.req.path + ctx.text_body()?
+    Ok(ctx.text(http.StatusCreated, body)?.with_header("set-cookie", "a=1").with_header("set-cookie", "b=2"))
+  }
+}
+
+struct Errors {}
+impl michi.ErrorHandler for Errors {
+  fn render(self: Self, _ctx: michi.Context, err: michi.Error) -> http.Response {
+    michi.default_error(err).with_header("x-recovered", "true")
+  }
+}
+
+struct Drip {}
+impl michi.StreamHandler for Drip {
+  async fn stream(self: Self, _ctx: michi.Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Clock, Network } {
+    let out = await web.respond_stream(item, 200, [], web.stream_options())?
+    defer {
+      let _ = await web.abort_stream(out)
+    }
+    for _ in 0..<20 {
+      if (await Io.write(out, [65])).is_err() {
+        return Ok(())
+      }
+      let _ = await Task.sleep(30)
+    }
+    let _ = await Io.close(out)
+    Ok(())
+  }
+}
+
+async fn interrupted(addr: String, path: String, limit: Int) -> Result[Unit, String] effects { Async, Network } {
+  let response = await web.request_stream(addr, http.get(path), web.stream_options())?
+  assert response.status == 200 && response.header("x-request-id").is_some()
+  defer {
+    let _ = await Io.close(response.body)
+  }
+  let mut n = 0
+  loop {
+    match await Io.read(response.body, 128) {
+      Ok(Some(data)) => { n += data.len() },
+      Ok(None) => {
+        return Err("expected interrupted response")
+      },
+      Err(_) => { break },
+    }
+  }
+  assert n <= limit
+  Ok(())
+}
+
+async fn clients(addr: String) -> Result[Unit, String] effects { Async, Network } {
+  let req = http.post("/api/echo?x=1&x=2").with_header("Authorization", "test").with_header("X-Forwarded-For", "ignored").with_text_body("body")?
+  let reply = await web.request(addr, req)?
+  assert reply.status == 201 && bytes.from_utf8(reply.body)? == "POST/v1/echo?x=1&x=2body"
+  assert reply.header_values("set-cookie") == ["a=1", "b=2"]
+  assert await web.request(addr, http.get("/api/slow"))?.status == 504
+  assert await web.request(addr, http.get("/down"))?.status == 502
+  let over = await web.request(addr, http.post("/live/event").with_text_body("123456789")?)?
+  assert over.status == 413 && over.header("x-recovered") == Some("true")
+  (await interrupted(addr, "/tiny/drip", 3))?
+  (await interrupted(addr, "/timed/drip", 19))?
+  let live = await web.request_stream(addr, http.get("/live/event"), web.stream_options())?
+  (await Io.close(live.body))?
+  let next = await web.request(addr, http.get("/live/event"))?
+  assert next.header("x-request-id").is_some() && next.header("x-content-type-options") == Some("nosniff")
+  assert next.header("access-control-allow-origin") == Some("https://site.example")
+  assert next.header("etag").is_none()
+  assert next.status == 201 && bytes.from_utf8(next.body)? == "GET/v1/event"
+  Ok(())
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
+  let addr = "127.0.0.1:18767"
+  let origin = "127.0.0.1:18768"
+  let proxy_app = michi.router().recover_error(Errors {})
+    .use_mw(await caching.memory(30000, 8)?).use_mw(michi.secure_headers())
+    .use_mw(await michi.request_id()?).use_mw(michi.etag()).use_mw(michi.logger())
+    .use_mw(michi.cors(http.cors_options("https://site.example")))
+    .stream("GET", "/tiny/*rest", proxy.upstream(origin, "/tiny", "/v1", 2000)?.with_stream_limit(3)?)
+    .stream("GET", "/timed/*rest", proxy.upstream(origin, "/timed", "/v1", 180)?)
+    .stream("POST", "/live/*rest", proxy.upstream(origin, "/live", "/v1", 2000)?)
+    .any("/api/*rest", proxy.upstream(origin, "/api", "/v1", 120)?)
+    .get("/down", proxy.upstream("127.0.0.1:18769", "", "", 500)?)
+    .stream("GET", "/live/*rest", proxy.upstream(origin, "/live", "/v1", 2000)?)
+  let up = await web.listen_stream(origin, web.stream_options())?
+  defer {
+    let _ = await Http.close(up)
+  }
+  let server = await web.listen_stream(addr, web.stream_options())?
+  defer {
+    let _ = await Http.close(server)
+  }
+  let results = await Task.join(
+    michi.serve_stream(up, michi.router().stream("GET", "/v1/drip", Drip {}).any("/v1/*rest", Origin {}), michi.ServeConfig { count: 6, .. }),
+    michi.serve_stream(server, proxy_app, michi.ServeConfig { count: 8, body_limit: 8, .. }),
+    clients(addr))
+  // The proxy cancels /slow before the origin can send its response.
+  assert results[0].is_ok() || results[0] == Err("HTTP exchange closed")
+  results[1]?
+  results[2]?
+  println("proxy OK")
+  Ok(())
+}

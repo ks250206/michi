@@ -1,0 +1,111 @@
+import michi
+import michi.table
+import std.http
+import std.bytes
+
+struct Page {
+  name: String,
+}
+
+impl michi.SyncHandler for Page {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, self.name + ctx.param_opt("id").unwrap_or(""))
+  }
+}
+
+struct Staff {}
+
+impl michi.Verifier for Staff {
+  async fn verify(self: Self, token: String) -> Result[Bool, michi.Error] effects { Async } {
+    Ok(token == "staff")
+  }
+}
+
+@test async fn host_and_path_isolation() effects { Async, Clock, Network, Console } {
+  let api = michi.router()
+    .get_sync("/", Page { name: "public" })
+    .group("/v1", michi.router().get_sync("/:id{[0-9]+}", Page { name: "item" }))
+  let admin = michi.router()
+    .use_mw(michi.bearer_auth(Staff {}))
+    .get_sync("/", Page { name: "private" })
+    .post_sync("/", Page { name: "save" })
+  let app = michi.router().host("API.Example", api).host("admin.example", admin)
+  assert app.check().is_ok()
+  let public = http.get("/").with_header("Host", "api.example")
+    .with_header("Forwarded", "host=admin.example")
+    .with_header("X-Forwarded-Host", "admin.example")
+  assert bytes.from_utf8((await app.fetch(public)).body) == Ok("public")
+  let item = http.get("/v1/42?q=1").with_header("hOsT", "Api.Example.:8080")
+  assert bytes.from_utf8((await app.fetch(item)).body) == Ok("item42")
+  let private = http.get("/").with_header("host", "ADMIN.example:443").with_header("x-forwarded-host", "api.example")
+  assert (await app.fetch(private)).status == 401
+  let allowed = private.with_header("authorization", "Bearer staff")
+  assert bytes.from_utf8((await app.fetch(allowed)).body) == Ok("private")
+  assert (await app.fetch(http.get("/v1/42").with_header("host", "admin.example"))).status == 404
+  assert (await app.fetch(http.get("/").with_header("host", "unknown.example"))).status == 404
+  let post = await app.fetch(http.post("/").with_header("host", "api.example"))
+  assert post.status == 405 && post.header("allow") == Some("GET, HEAD")
+  let options = await app.fetch(http.request("OPTIONS", "/").with_header("host", "api.example"))
+  assert options.status == 204 && options.header("allow") == Some("GET, HEAD")
+  let preflight = http.request("OPTIONS", "/").with_header("host", "admin.example").with_header("access-control-request-method", "POST")
+  assert (await app.fetch(preflight)).status == 401
+  let granted = await app.fetch(preflight.with_header("authorization", "Bearer staff"))
+  assert granted.status == 204 && granted.header("allow") == Some("GET, HEAD, POST")
+  assert (await app.fetch(http.request("HEAD", "/").with_header("host", "admin.example"))).status == 401
+}
+
+@test async fn unknown_host_fallback() effects { Async, Clock, Network, Console } {
+  let plain = michi.router().get_sync("/", Page { name: "default" })
+  assert (await plain.fetch(http.get("/"))).status == 200
+  let app = plain.host("api.example", michi.router().get_sync("/api", Page { name: "api" }))
+    .post_sync("/api", Page { name: "default post" })
+  assert (await app.fetch(http.get("/").with_header("host", "other.example"))).status == 200
+  assert (await app.fetch(http.get("/").with_header("host", "api.example"))).status == 404
+  assert (await app.fetch(http.post("/api").with_header("host", "api.example"))).status == 405
+  assert (await app.fetch(http.post("/api").with_header("host", "other.example"))).status == 200
+}
+
+@test async fn request_authority() effects { Async, Clock, Network, Console } {
+  let sub = michi.router().get_sync("/", Page { name: "ok" })
+  let app = michi.router().host("[2001:db8::1]", sub).host("api.example", sub)
+  assert app.check().is_ok()
+  let req = http.get("/")
+  for value in ["[2001:DB8::1]:80", "[2001:0db8:0:0:0:0:0:1]", "API.EXAMPLE:65535"] {
+    assert (await app.fetch(req.with_header("Host", value))).status == 200
+    assert (await app.fetch(req.with_header(":authority", value))).status == 200
+  }
+  let h2 = req.with_header(":authority", "api.example:443")
+  assert (await app.fetch(h2.with_header("host", "API.EXAMPLE:443"))).status == 200
+  for other in ["api.example", "api.example:80", "admin.example:443"] {
+    assert (await app.fetch(h2.with_header("host", other))).status == 400
+  }
+  assert (await app.fetch(h2.with_header(":authority", "api.example:443"))).status == 400
+}
+
+@test async fn invalid_hosts_never_use_default() effects { Async, Clock, Network, Console } {
+  let app = michi.router().host("a.example", michi.router()).get_sync("/", Page { name: "default" })
+  let req = http.get("/")
+  assert (await app.fetch(req)).status == 400
+  assert (await app.fetch(req.with_header("X-Forwarded-Host", "a.example"))).status == 400
+  let once = req.with_header("host", "a.example")
+  assert (await app.fetch(once.with_header("Host", "a.example"))).status == 400
+  assert (await app.fetch(once.with_header("HOST", "b.example"))).status == 400
+  for bad in ["", "a..example", "a.example..", "a.example:", "a.example:0", "a.example:65536", "a.example:+1", "a.example:1:2", "a.example,b.example", "x@a.example", "a.example/path", "a.example ", "a.example?x", "-a.example", "a_.example", "雪.example", "[::1", "[]", "[::1]junk", "[::1]:", "[::1%lo]", "::1"] {
+    assert (await app.fetch(req.with_header("Host", bad))).status == 400
+  }
+}
+
+@test fn host_registration() {
+  let root = table.routes[Int]()
+  let sub = root.on("GET", "/", 1)
+  for bad in ["", "*.example", "api.example:443", "http://api.example", ".invalid", "a-.example", "2001:db8::1"] {
+    assert root.host(bad, sub).check().is_err()
+  }
+  let app = root.host("api.example", sub)
+  assert app.host("API.EXAMPLE.", sub).check().is_err()
+  assert root.host("[::1]", sub).host("[0:0:0:0:0:0:0:1]", sub).check().is_err()
+  assert root.host("outer.example", app).check().is_err()
+  assert root.group("/outer", app).check().is_err()
+  assert root.host("inner.example", sub.on("GET", "/", 2)).check().is_err()
+  assert michi.router().group("/v1", michi.router().host("api.example", michi.router())).check().is_err()
+}

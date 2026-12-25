@@ -1,0 +1,130 @@
+import michi
+import michi.validation as v
+import michi.caching
+import michi.static as assets
+import std.http
+import std.web
+import std.bytes
+
+fn peer_key() -> michi.LocalKey[String] { michi.string_key("transport.peer") }
+
+struct CapturePeer {}
+impl michi.Middleware for CapturePeer {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    michi.set_local(ctx.locals, peer_key(), ctx.remote_addr.unwrap_or("missing"))
+  }
+}
+
+struct Peer {}
+impl michi.Handler for Peer {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    ctx.text(http.StatusOk, michi.get_local(ctx.locals, peer_key())?.unwrap_or("missing"))
+  }
+}
+
+struct Input {}
+impl v.Rule for Input {
+  fn check(self: Self, fields: v.Fields, locals: michi.Locals) -> Result[michi.Locals, michi.Error] {
+    michi.set_local(locals, michi.string_key("message"), fields.text("message")?)
+  }
+}
+impl michi.SyncHandler for Input {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    assert michi.get_local(ctx.locals, peer_key())?.is_some()
+    ctx.text(http.StatusOk, michi.get_local(ctx.locals, michi.string_key("message"))?.unwrap())
+  }
+}
+
+struct Echo {}
+impl michi.SocketHandler for Echo {
+  async fn connected(self: Self, ctx: michi.Context, socket: WebSocket) -> Result[Unit, String] effects { Async, Network } {
+    let message = await WebSocket.recv_text(socket)?.unwrap_or("")
+    await WebSocket.send_text(socket, ctx.param("room").unwrap_or("") + ":" + message)
+  }
+}
+
+struct Locked {}
+impl michi.Verifier for Locked {
+  async fn verify(self: Self, _token: String) -> Result[Bool, michi.Error] effects { Async } {
+    Ok(false)
+  }
+}
+
+struct Errors {}
+impl michi.ErrorHandler for Errors {
+  fn render(self: Self, _ctx: michi.Context, err: michi.Error) -> http.Response {
+    michi.default_error(err).with_header("x-recovered", "true")
+  }
+}
+
+struct Feed {}
+impl michi.StreamHandler for Feed {
+  async fn stream(self: Self, ctx: michi.Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network } {
+    assert michi.get_local(ctx.locals, peer_key()).unwrap().is_some()
+    await michi.events(item, [http.server_event("hello")])
+  }
+}
+
+async fn client(addr: String) -> Result[Unit, String] effects { Async, Network } {
+  let input = http.post("/input").with_json_body("{\"message\":\"ok\"}")?
+  assert bytes.from_utf8(await web.request(addr, input)?.body)? == "ok"
+  assert await web.request(addr, http.post("/input").with_json_body("{}")?)?.status == 400
+  let over = await web.request(addr, http.post("/input").with_text_body("this payload exceeds the configured limit")?)?
+  assert over.status == 413 && over.header("x-recovered") == Some("true")
+  for (req, status) in [(http.get("/missing"), 404), (http.post("/peer"), 405), (http.request("OPTIONS", "/peer"), 204)] {
+    let answer = await web.request(addr, req)?
+    assert answer.status == status && answer.header("x-request-id").is_some()
+  }
+  let res = await web.request(addr, http.get("/peer"))?
+  assert bytes.from_utf8(res.body)?.starts_with("127.0.0.1:")
+  assert await web.request(addr, http.get("/private"))?.status == 401
+  assert (await WebSocket.connect(addr, "/private")).is_err()
+  let events = await web.request(addr, http.get("/events"))?
+  assert bytes.from_utf8(events.body)?.contains("data: hello")
+  let file = await web.request(addr, http.get("/assets/hello.txt"))?
+  assert file.status == 200 && bytes.from_utf8(file.body)? == "hello michi\n"
+  assert file.header_values("x-content-type-options") == ["nosniff"]
+  assert file.header("x-frame-options") == Some("DENY") && file.header("x-request-id").is_some()
+  assert file.header("access-control-allow-origin") == Some("https://site.example")
+  let missing = await web.request(addr, http.get("/assets/missing.txt"))?
+  assert missing.status == 404 && missing.header("x-recovered") == Some("true")
+  let invalid = await web.request(addr, http.get("/bad/hello.txt"))?
+  assert invalid.status == 500 && invalid.header("x-recovered") == Some("true")
+  let rooted = await web.request(addr, http.get("/root/public/hello.txt"))?
+  assert rooted.status == 200 && rooted.body == file.body
+  let cached = http.get("/assets/hello.txt").with_header("if-none-match", file.header("etag").unwrap())
+  assert await web.request(addr, cached)?.status == 304
+  assert await web.request(addr, http.get("/assets/%2e%2e/policy.json"))?.status == 400
+  // The built-in client does not supply a browser Origin.
+  assert (await WebSocket.connect(addr, "/guarded")).is_err()
+  let ws = await WebSocket.connect(addr, "/ws/chat")?
+  (await WebSocket.send_text(ws, "hello"))?
+  assert await WebSocket.recv_text(ws)? == Some("chat:hello")
+  await WebSocket.close(ws)
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
+  let address = "127.0.0.1:18763"
+  let app = michi.router().recover_error(Errors {})
+    .use_mw(await caching.memory(30000, 8)?)
+    .use_mw(michi.secure_headers()).use_mw(await michi.request_id()?)
+    .use_mw(michi.cors(http.cors_options("https://site.example")))
+    .on_sync_with("POST", "/input", [CapturePeer {}, michi.check_input(v.JsonBody, Input {})], Input {})
+    .on_with("GET", "/peer", [CapturePeer {}], Peer {})
+    .ws_with("/guarded", [michi.csrf("https://site.example")?], Echo {})
+    .ws_with("/ws/:room", [michi.timeout(1, http.empty(504))?], Echo {})
+    .ws_with("/private", [CapturePeer {}, michi.bearer_auth(Locked {})], Echo {})
+    .stream_with("GET", "/events", [michi.timeout(1, http.empty(504))?, CapturePeer {}], Feed {})
+    .stream("GET", "/root/*path", assets.Files { root: "", .. })
+    .stream("GET", "/bad/*path", assets.Files { root: "public", cache_seconds: -1, .. })
+    .stream("GET", "/assets/*path", assets.Files { root: "/public/", cache_seconds: 60, .. })
+  let config = michi.ServeConfig { count: 18, body_limit: 24, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
+  let server = await web.listen_stream(address, web.stream_options())?
+  defer {
+    let _ = await Http.close(server)
+  }
+  let results = await Task.join(michi.serve_stream(server, app, config), client(address))
+  for result in results { result? }
+  println("HTTP + WebSocket OK")
+  Ok(())
+}

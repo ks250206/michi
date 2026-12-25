@@ -27,20 +27,26 @@ Shiki 言語向けの軽量・型安全な非同期 HTTP ルーター／Web フ�
 | パターン | 意味 | 例 |
 |---|---|---|
 | 静的セグメント | 完全一致 | `/api/v1/users` |
+| 制約付きパラメータ `:name{式}` | デコード後の1セグメント全体を正規表現で照合 | `/users/:id{[0-9]+}` |
 | パスパラメータ `:name` | 単一セグメント（`/` を含まない、パーセントデコード済みを取得可） | `/users/:id/posts/:post_id` |
+| 省略可能なパスパラメータ `:name?` | 末尾の1セグメントを省略可。省略時は `ctx.param_opt("name")` が `None` を返す | `/posts/:id?` |
 | ワイルドカード `*name` | 末尾の残りパス全体（静的ファイル配信等に利用、パターンの末尾のみ許可） | `/static/*filepath` |
 
-**優先順位（決定的・登録順に依存しない）**:
+**優先順位（同一ノードの異なる正規表現は初回登録順）**:
 1. 静的セグメント（`/users/me`）
-2. パスパラメータ（`/users/:id`）
-3. ワイルドカード（`/users/*rest`）
+2. 制約付きパラメータ（`/users/:id{[0-9]+}`）
+3. パスパラメータ（`/users/:id`）
+4. ワイルドカード（`/users/*rest`）
 
-同一優先度での競合登録（例: `/users/:id` と `/users/:name` の重複）は構築時に検出して `Err`（または診断）で拒否する。
+パスの形状を確定してから HTTP メソッドを照合する。例えば `GET /items/new` と `POST /items/:id` がある場合、`POST /items/new` は静的パスで `405` になり、別の形状にはフォールバックしない。
+
+同一メソッド・同一形状での競合登録（例: `/users/:id` と `/users/:name` の重複）は構築時に検出して `Err`（または診断）で拒否する。
 
 ### 2.2 内部データ構造
 
-- セグメント単位の **プレフィックス木（Radix / Segment Trie）** を純 Shiki で構成し、パス長 $O(L)$ で照合する。
+- セグメント単位の **プレフィックス木（Radix / Segment Trie）** を純 Shiki で構成し、静的パスを優先して探索する。候補が複数あれば後続パスの不一致時に戻り、正規表現の評価には [照合上限](README.md#正規表現でパラメータを絞り込む) を設ける。
 - 各ノードは HTTP メソッド（`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` 等）ごとのハンドラ表を持つ。
+- [ホスト別ルーティング](README.md#ホスト別ルーティング) では、正規化したホスト名から専用の木とルート一覧を選ぶ。親の木は未登録ホスト専用で、選択後はホストをまたいで再探索しない。
 
 ### 2.3 自動 `404` / `405` / `HEAD` / `OPTIONS`
 
@@ -74,13 +80,18 @@ let app = michi.router()
 
 ### 3.1 `Context` の構成
 
+アプリ全体の状態が必要な場合は [`table.StateContext[S]`](README.md#アプリの設定やサービスを型付きで渡す) を使う。`state` にアプリ固有の型 `S`、`request` に以下のリクエスト単位の `Context` を持たせる。
+
 ```shiki
 pub struct Context {
   pub req: http.Request,
   pub params: Array[(String, String)],
-  pub remote_addr: Option[String], // shiki-lang#763 導入後に自動設定
+  pub remote_addr: Option[String],
+  pub locals: Locals, // リクエストごとに初期化
 }
 ```
+
+[リクエスト単位の共有値](README.md#リクエスト単位で値を共有する) は各層の `prepare_locals` で更新し、同一リクエストの後続処理と `after` に渡す。
 
 主なメソッド:
 - **パラメータ**: `ctx.param("id") -> Result[String, Error]`、`ctx.param_int("id") -> Result[Int, Error]`
@@ -206,23 +217,26 @@ struct CreateUser {
 
 ## 8. 実装ロードマップ
 
+上のコードは設計時の構文案です。実際の登録方法は [README](README.md) と [実行例](examples/) を参照してください。#763 のコンパイラでは、インタプリタ用の Handler とコンパイル用の enum で同じ照合処理を共有します。
+
 ### Phase 1 — コアルーター（MVP）
-- [ ] `shiki.toml` と基本モジュール構成（`src/michi.shiki`, `src/trie.shiki`, `src/context.shiki`, `src/error.shiki`）
-- [ ] Segment Trie ルーター（静的 / `:param` / `*wildcard`、優先順位・重複検出）
-- [ ] HTTP メソッド登録（`get` / `post` / `put` / `patch` / `delete` / `any`）＋同期ヘルパー（`*_sync`）
-- [ ] `group(prefix, sub)`・多段ネスト
-- [ ] 自動 `404` / `405`（`Allow` ヘッダ付き）/ `HEAD` 補完
-- [ ] ミドルウェア（オニオン実行、`cors` / `logger` / `recover_error` / `bearer_auth`）
-- [ ] 通信なしテスト API（`app.fetch(req)`）＋ `web.serve_concurrent` アダプタ
+- [x] `shiki.toml` と基本モジュール構成（`src/lib.shiki`, `src/router.shiki`, `src/table.shiki`, `src/trie.shiki`, `src/context.shiki`）
+- [x] Segment Trie ルーター（静的 / `:param` / `*wildcard`、優先順位・重複検出）
+- [x] HTTP メソッド登録（`get` / `post` / `put` / `patch` / `delete` / `any`）＋同期ヘルパー（`*_sync`）
+- [x] `group(prefix, sub)`・多段ネスト
+- [x] 自動 `404` / `405`（`Allow` ヘッダ付き）/ `HEAD` 補完
+- [x] ミドルウェア（オニオン実行、`cors` / `logger` / `recover_error` / `bearer_auth`）
+- [x] 通信なしテスト API（`app.fetch(req)`）＋ `web.serve_concurrent` アダプタ
 
 ### Phase 2 — 型付きハンドラ・ストリーミング・実用機能
-- [ ] `Codec` ベースの `post_json` / `put_json` / `patch_json`・`422` バリデーション変換ヘルパー
-- [ ] `web.serve_stream` 連携・SSE ヘルパー（`#705` / ADR 0383）
-- [ ] 静的ファイル配信ミドルウェア（トラバーサル防止・`ETag`・`Cache-Control`、コアとは別モジュール `michi.static` に分離して WASI 0.2 コア互換を維持）
-- [ ] WASI 0.2（`wasmtime serve`）および Fermyon Spin（`spin.toml` ＋ `spin up`）テンプレート・動作検証テストの追加
+- [x] `Codec` ベースの `json_body` / `with_json` と `422` 変換ヘルパー
+- [ ] `post_json` / `put_json` / `patch_json` の直接登録
+- [x] `web.serve_stream` 連携・SSE ヘルパー（`#705` / ADR 0383）
+- [x] 静的ファイル配信ハンドラ（トラバーサル防止・`ETag`・`Cache-Control`、コアとは別モジュール `michi.static` に分離して WASI 0.2 コア互換を維持）
+- [x] WASI 0.2（`wasmtime serve`）および Fermyon Spin（`spin.toml` ＋ `spin up`）テンプレート・動作検証テストの追加
 
 ### Phase 3 — `shiki-lang` v0.11.0 連携
-- [ ] 同一ポート WebSocket ルート `router.ws(...)`（`#763`）
-- [ ] `ctx.remote_addr` と IP レート制限ミドルウェア（`#763`）
-- [ ] 同時接続上限・応答タイムアウト設定の公開（`#763`）
+- [x] 同一ポート WebSocket ルート `router.ws(...)`（`#763`）
+- [x] `ctx.remote_addr` と IP レート制限ミドルウェア（`#763`）
+- [x] 同時接続上限・応答タイムアウト設定の公開（`#763`）
 - [ ] エフェクトグループを活用したルーター API の簡潔化（`#730`）
