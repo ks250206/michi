@@ -40,3 +40,11 @@ impl p.Layout for Layout {
   assert p.element("a", [("href", "javascript:bad")], []).is_err()
   assert p.element("p", [("onclick", "bad")], []).is_err()
 }
+
+@test async fn snapshots_select_host() effects { Async, Clock, Network, Console } {
+  let app = michi.router().host("site.example", p.site(Layout {}).page("/p/:title", Title {}).app)
+  let raw = (await p.snapshots_for_host(app, "Site.Example:8080", ["/p/user"])).unwrap()
+  assert raw.contains("user")
+  assert (await p.snapshots_for_host(app, "other.example", ["/p/user"])).is_err()
+  assert (await p.snapshots_for_host(app, "bad/host", ["/p/user"])).is_err()
+}

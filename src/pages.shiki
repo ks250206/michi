@@ -1,6 +1,7 @@
 module pages
 
 import std.html
+import host
 import std.http
 import std.bytes
 import context.{Context, Error, Internal}
@@ -91,10 +92,21 @@ pub struct Snapshot {
 }
 
 pub async fn snapshots(app: Router, paths: Array[String]) -> Result[String, String] effects { Async, Clock, Network, Console } {
+  await export_pages(app, paths, None)
+}
+
+pub async fn snapshots_for_host(app: Router, authority: String, paths: Array[String]) -> Result[String, String] effects { Async, Clock, Network, Console } {
+  let _ = host.request(http.get("/").with_header("host", authority))?
+  await export_pages(app, paths, Some(authority))
+}
+
+async fn export_pages(app: Router, paths: Array[String], authority: Option[String]) -> Result[String, String] effects { Async, Clock, Network, Console } {
   app.check()?
   let mut pages: Array[Snapshot] = []
   for path in paths {
-    let res = await app.fetch(http.get(path))
+    let mut req = http.get(path)
+    if let Some(name) = authority { req = req.with_header("host", name) }
+    let res = await app.fetch(req)
     if !res.is_success() || !res.header("content-type").unwrap_or("").starts_with("text/html") {
       return Err("cannot export " + path + " (" + res.status.to_string() + ")")
     }

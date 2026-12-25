@@ -8,6 +8,9 @@ impl michi.Handler for Counter {
     let n = (await Mutex.with(self.calls, fn(i: Int) { (i + 1, i + 1) })).unwrap()
     let res = ctx.text(http.StatusOk, n.to_string())?.with_header("vary", "Accept-Language")
     let policy = ctx.query_param("cc").unwrap_or("public")
+    if policy == "variant" {
+      return Ok(res.with_header("cache-control", "public").with_header("vary", "Accept"))
+    }
     if policy == "cookie" {
       return Ok(res.with_header("cache-control", "public").with_header("set-cookie", "a=b"))
     }
@@ -37,4 +40,43 @@ impl michi.Handler for Counter {
   let r = await short.fetch(req)
   let _ = await Task.sleep(5)
   assert (await short.fetch(req)).body != r.body
+}
+
+@test async fn caching_headers_and_ids() effects { Async, Clock, Network, Console } {
+  let cache = (await caching.memory(60000, 12)).unwrap()
+  let h = Counter { calls: (await Mutex.new(0)).unwrap() }
+  let app = michi.router().use_mw((await michi.request_id()).unwrap()).use_mw(cache).get("/", h)
+  let req = http.get("/").with_header("host", "a.example")
+  let ja = req.with_header("Accept-Language", "ja")
+  let other = http.get("/").with_header("accept-language", "ja").with_header("Host", "a.example").with_header("X-Request-ID", "ignored").with_header("user-agent", "test")
+  let first = await app.fetch(ja)
+  let hit = await app.fetch(other)
+  assert first.body == hit.body && first.header("x-request-id") != hit.header("x-request-id")
+  let another = await app.fetch(http.get("/").with_header("host", "b.example").with_header("accept-language", "ja"))
+  assert another.body != hit.body
+  let base = await app.fetch(req)
+  assert base.body != first.body
+  (await cache.invalidate_all(req)).unwrap()
+  assert (await app.fetch(ja)).body != hit.body && (await app.fetch(req)).body != base.body
+  let reversed = michi.router().use_mw((await caching.memory(60000, 2)).unwrap()).use_mw((await michi.request_id()).unwrap()).get("/", h)
+  let a = await reversed.fetch(req)
+  let b = await reversed.fetch(req)
+  assert a.header("x-request-id").is_some() && b.header("x-request-id").is_some() && a.header("x-request-id") != b.header("x-request-id")
+}
+
+@test async fn explicit_vary_and_invalidation() effects { Async, Clock, Network, Console } {
+  let cache = (await caching.memory(60000, 8)).unwrap()
+  let h = Counter { calls: (await Mutex.new(0)).unwrap() }
+  let req = http.get("/?cc=variant").with_header("Accept", "text/plain")
+  let conservative = michi.router().use_mw(cache).get("/", h)
+  let miss = await conservative.fetch(req)
+  assert (await conservative.fetch(req)).body != miss.body
+  let enabled = cache.vary_on(["Accept"])
+  let app = michi.router().use_mw(enabled).get("/", h)
+  let first = await app.fetch(req)
+  assert (await app.fetch(req.with_header("user-agent", "new"))).body == first.body
+  let other = http.get("/?cc=variant").with_header("accept", "application/json")
+  assert (await app.fetch(other)).body != first.body
+  (await enabled.invalidate(req.with_header("x-request-id", "different"))).unwrap()
+  assert (await app.fetch(req)).body != first.body
 }
