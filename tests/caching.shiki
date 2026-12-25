@@ -1,0 +1,40 @@
+import michi
+import michi.caching
+import std.http
+
+struct Counter { calls: Mutex[Int] }
+impl michi.Handler for Counter {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let n = (await Mutex.with(self.calls, fn(i: Int) { (i + 1, i + 1) })).unwrap()
+    let res = ctx.text(http.StatusOk, n.to_string())?.with_header("vary", "Accept-Language")
+    let policy = ctx.query_param("cc").unwrap_or("public")
+    if policy == "cookie" {
+      return Ok(res.with_header("cache-control", "public").with_header("set-cookie", "a=b"))
+    }
+    Ok(res.with_header("cache-control", policy))
+  }
+}
+
+@test async fn caching_variants() effects { Async, Clock, Network, Console } {
+  let cache = (await caching.memory(60000, 2)).unwrap()
+  let h = Counter { calls: (await Mutex.new(0)).unwrap() }
+  let app = michi.router().on_with("GET", "/", [cache], h)
+  let req = http.get("/")
+  let first = await app.fetch(req)
+  assert first.body == (await app.fetch(req)).body
+  (await cache.invalidate(req)).unwrap()
+  let second = await app.fetch(req)
+  assert first.body != second.body
+  for other in [http.get("/?x=a"), req.with_header("Accept-Language", "ja")] {
+    assert (await app.fetch(other)).body != second.body
+  }
+  assert (await app.fetch(req)).body != second.body
+  for other in [req.with_header("cookie", "a=b"), req.with_header("authorization", "test"), http.get("/?cc=private"), http.get("/?cc=no-store"), http.get("/?cc=cookie")] {
+    let r = await app.fetch(other)
+    assert (await app.fetch(other)).body != r.body
+  }
+  let short = michi.router().use_mw((await caching.memory(1, 1)).unwrap()).get("/", h)
+  let r = await short.fetch(req)
+  let _ = await Task.sleep(5)
+  assert (await short.fetch(req)).body != r.body
+}

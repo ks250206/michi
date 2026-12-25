@@ -15,3 +15,11 @@
 [テスト](../tests/representation.shiki) の登録順は `use_mw(michi.etag()).use_mw(michi.gzip())` です。応答時は gzip が先に実行され、送信する表現の SHA-256 が強いタグになります。既存タグを優先し、圧縮した場合は弱いタグにします。If-None-Match は弱い比較で、GET と HEAD で一致すると 304 です。HEAD は GET と同じ表現のヘッダーを計算して最後に本文を除きます。ストリームと静的ファイル配信は独自に送信します。
 
 gzip の既定は 1024 バイト以上のテキスト、JSON、JavaScript、XML、SVG の 200 応答です。明示的な gzip の品質値を * より優先し、identity の指定があれば比較します。非対応時は元の応答です。SSE、認証・Cookie・private・no-store・no-transform などは対象外です。機密情報を含むルートには登録しないでください。`Compression { enabled: false, .. }` でも無効化できます。
+
+## 公開 GET のキャッシュ
+
+`import michi.caching` で `let cache = await caching.memory(30000, 128)?` を作り、公開 GET のルートに登録します。単位はミリ秒と件数です。認証・アクセス制御、Request ID、ログ、条件付き GET は必ずキャッシュより外側に登録します。ヒット時は内側を実行しません。ユーザー、接続元や Locals に依存する処理には使用しないでください。
+
+- 保存対象は Cache-Control に public を明示した 200 応答です。認証、Cookie、Set-Cookie、private、no-store、no-cache、Vary: *、範囲・条件付き要求などは除外します。s-maxage または max-age が短ければ TTL を短縮します。
+- キーはクエリ込みのパスと全ヘッダー（順序、重複を含む）の SHA-256 です。Vary に列挙されない差異でもミスします。ルートやアプリごとにストアを分けてください。
+- [例](../tests/caching.shiki) の `await cache.invalidate(req)` で一致するバリアントを削除します。メモリ版は std.cache の TTL と LRU を使用します。`caching.shared(ttl, store)` では Store を差し替えられます。時刻はプロセス内の単調時計です。

@@ -1,0 +1,114 @@
+module caching
+
+import std.http
+import std.cache
+import std.hash
+import context.{Context, Error}
+import router.{Middleware}
+
+pub trait Store {
+  async fn lookup(self: Self, key: String, now: Int) -> Option[http.Response] effects { Async, Network }
+  async fn save(self: Self, key: String, res: http.Response, ttl: Int, now: Int) effects { Async, Network }
+  async fn invalidate(self: Self, key: String) -> Result[Unit, String] effects { Async, Network }
+}
+
+pub struct Memory {
+  state: Mutex[cache.TtlCache[http.Response]],
+}
+
+impl Store for Memory {
+  async fn lookup(self: Self, key: String, now: Int) -> Option[http.Response] effects { Async } {
+    (await Mutex.with(self.state, fn(c: cache.TtlCache[http.Response]) {
+      let (hit, next) = c.get(key, now)
+      (next, hit)
+    })).unwrap_or(None)
+  }
+  async fn save(self: Self, key: String, res: http.Response, ttl: Int, now: Int) effects { Async } {
+    let _ = await Mutex.with(self.state, fn(c: cache.TtlCache[http.Response]) {
+      (c.put(key, res, ttl, now).unwrap_or(c), ())
+    })
+  }
+  async fn invalidate(self: Self, key: String) -> Result[Unit, String] effects { Async } {
+    await Mutex.with(self.state, fn(c: cache.TtlCache[http.Response]) { (c.remove(key), ()) })
+  }
+}
+
+pub struct Shared {
+  ttl_ms: Int,
+  store: dyn Store + Send + Sync,
+}
+
+pub fn shared(ttl_ms: Int, store: dyn Store + Send + Sync) -> Result[Shared, String] {
+  if ttl_ms < 1 {
+    return Err("expected positive TTL")
+  }
+  Ok(Shared { ttl_ms, store })
+}
+
+pub async fn memory(ttl_ms: Int, capacity: Int) -> Result[Shared, String] effects { Async } {
+  let state = await Mutex.new(cache.ttl_cache[http.Response](capacity)?)?
+  shared(ttl_ms, Memory { state })
+}
+
+// Vary conservatively on every field, preserving order and duplicates.
+fn key_for(req: http.Request) -> Option[String] {
+  if req.method != "GET" || !req.body.is_empty() {
+    return None
+  }
+  for (name, _) in req.headers {
+    let lower = name.to_lower()
+    if lower.starts_with("if-") || ["authorization", "proxy-authorization", "cookie", "range", "cache-control", "pragma", "x-api-key", "upgrade"].contains(lower) {
+      return None
+    }
+  }
+  let raw = Json.encode(req.headers).ok()?
+  hash.sha256_text(req.path.byte_len().to_string() + ":" + req.path + raw).ok()
+}
+
+impl Shared {
+  pub async fn invalidate(self: Self, req: http.Request) -> Result[Unit, String] effects { Async, Network } {
+    let store = self.store
+    await store.invalidate(key_for(req).ok_or("uncacheable request")?)
+  }
+}
+
+impl Middleware for Shared {
+  fn needs_body(self: Self) -> Bool { true }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock, Network } {
+    let Some(key) = key_for(ctx.req) else {
+      return Ok(None)
+    }
+    let Ok(now) = await Clock.monotonic_nanos() else {
+      return Ok(None)
+    }
+    let store = self.store
+    Ok(await store.lookup(key, now / 1000000))
+  }
+  async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async, Clock, Network } {
+    let Some(key) = key_for(ctx.req) else {
+      return res
+    }
+    if res.status != 200 || res.header("set-cookie").is_some() || res.header("age").is_some() || res.header_values("vary").join(",").contains("*") {
+      return res
+    }
+    let raw = res.header_values("cache-control").join(",").to_lower()
+    let Ok(cc) = cache.parse_cache_control(raw) else {
+      return res
+    }
+    if !cc.is_public || !cc.is_shared_cacheable() || cc.no_cache || raw.contains("private") || raw.contains("no-cache") || raw.contains("no-store") {
+      return res
+    }
+    let Ok(now) = await Clock.monotonic_nanos() else {
+      return res
+    }
+    let mut ttl = self.ttl_ms
+    if let Some(seconds) = cc.s_maxage.or(cc.max_age) {
+      if seconds <= ttl / 1000 { ttl = seconds * 1000 }
+    }
+    if ttl > 0 {
+      let store = self.store
+      await store.save(key, res, ttl, now / 1000000)
+    }
+    res
+  }
+}
