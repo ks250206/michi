@@ -112,6 +112,7 @@ impl StreamHandler for Upstream {
       match await Io.read(res.body, 16384) {
         Ok(Some(chunk)) => {
           if (await Io.write(writer, chunk)).is_err() {
+            let _ = await web.abort_stream(writer)
             return Ok(())
           }
         },
@@ -122,7 +123,11 @@ impl StreamHandler for Upstream {
         },
       }
     }
-    let _ = await Io.close(writer)
+    // A failed close drops the transport but does not mark the exchange
+    // as explicitly ended. Always acknowledge the abort to serve_stream.
+    if (await Io.close(writer)).is_err() {
+      let _ = await web.abort_stream(writer)
+    }
     Ok(())
   }
 }
