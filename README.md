@@ -310,3 +310,7 @@ export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
 ## License
 
 MIT
+
+## 追加機能
+
+[入力検証、HTTP ミドルウェア、開発ツールとページ生成](docs/features.md)

@@ -11,6 +11,7 @@ pub enum Error {
   MethodNotAllowed(Array[String]),
   PayloadTooLarge(String),
   UnprocessableEntity(String),
+  InvalidInput(Int, String, String),
   Internal(String),
   HttpError(Int, String),
 }
@@ -26,6 +27,7 @@ pub fn default_error(error: Error) -> http.Response {
     },
     PayloadTooLarge(s) => (413, s),
     UnprocessableEntity(s) => (422, s),
+    InvalidInput(code, source, field) => (code, "invalid " + source + " field " + field),
     Internal(_) => (500, "Internal Server Error"),
     HttpError(code, s) => (code, s),
   }

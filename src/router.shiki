@@ -23,6 +23,7 @@ pub trait StreamHandler {
 }
 
 pub trait Middleware {
+  fn needs_body(self: Self) -> Bool { false }
   async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock, Network, Console } {
     Ok(ctx.locals)
   }
@@ -205,12 +206,36 @@ fn select_route(app: Router, req: http.Request, peer: Option[String]) -> Plan {
 }
 
 pub async fn prepare(app: Router, req: http.Request, peer: Option[String]) -> Plan effects { Async, Clock, Network, Console } {
-  let mut plan = select_route(app, req, peer)
+  await resume(select_route(app, req, peer), true)
+}
+
+pub async fn prepare_head(app: Router, req: http.Request, peer: Option[String]) -> Plan effects { Async, Clock, Network, Console } {
+  await resume(select_route(app, req, peer), false)
+}
+
+pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, Network, Console } {
+  let mut plan = initial
   if plan.layers.is_empty() {
     return plan
   }
-  plan.start = (await Clock.monotonic_nanos()).unwrap_or(0)
-  for layer in plan.layers {
+  if plan.entered == 0 {
+    plan.start = (await Clock.monotonic_nanos()).unwrap_or(0)
+  }
+  while plan.entered < plan.layers.len() {
+    let layer = plan.layers[plan.entered]
+    if !ready && layer.needs_body() {
+      match plan.action {
+        Call(_) => {
+          return plan
+        },
+        SyncCall(_) => {
+          return plan
+        },
+        _ => {
+          return Plan { action: Failure(Internal("body unavailable")), ..plan }
+        },
+      }
+    }
     match await layer.prepare_locals(plan.ctx) {
       Ok(locals) => { plan.ctx = Context { locals, ..plan.ctx } },
       Err(error) => {

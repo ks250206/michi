@@ -1,0 +1,56 @@
+import michi
+import michi.validation as v
+import std.http
+import std.bytes
+
+pub struct Input { pub name: String, pub count: Int }
+fn key() -> michi.LocalKey[Input] {
+  michi.local_key("input", fn(x: Input) { Json.encode(x) }, fn(s: String) -> Result[Input, String] { Json.decode(s) })
+}
+fn decode(f: v.Fields) -> Result[Input, michi.Error] {
+  let name = f.text("name")?
+  if name == "" {
+    return Err(f.violation("name"))
+  }
+  assert f.optional("missing")?.is_none()
+  Ok(Input { name, count: f.many("tag")?.len() })
+}
+struct Check {}
+impl v.Rule for Check {
+  fn check(self: Self, fields: v.Fields, locals: michi.Locals) -> Result[michi.Locals, michi.Error] {
+    michi.set_local(locals, key(), decode(fields)?)
+  }
+}
+struct Show {}
+impl michi.SyncHandler for Show {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let x = michi.get_local(ctx.locals, key())?.unwrap()
+    assert x.name == "ok"
+    ctx.text(http.StatusOk, x.count.to_string())
+  }
+}
+struct Explain {}
+impl michi.ErrorHandler for Explain {
+  fn render(self: Self, _ctx: michi.Context, err: michi.Error) -> http.Response {
+    match err {
+      michi.InvalidInput(code, src, field) => http.text(code, src + "." + field).unwrap(),
+      _ => http.empty(500),
+    }
+  }
+}
+
+@test async fn validated_sources() effects { Async, Clock, Network, Console } {
+  let req = http.post("/ok?name=ok&tag=a&tag=b").with_header("Name", "ok").with_header("Cookie", "name=ok")
+  let form = req.with_header("Content-Type", "application/x-www-form-urlencoded").with_body(bytes.utf8("name=ok&tag=a&tag=b").unwrap())
+  let json = req.with_json_body("{\"name\":\"ok\",\"tag\":[1,2]}").unwrap()
+  for (src, r, count) in [(v.Query, req, "2"), (v.Path, req, "0"), (v.Headers, req, "0"), (v.Cookies, req, "0"), (v.JsonBody, json, "2"), (v.Form(1024), form, "2")] {
+    let app = michi.router().on_sync_with("POST", "/:name", [michi.check_input(src, Check {})], Show {})
+    let res = await app.fetch(r)
+    assert bytes.from_utf8(res.body).unwrap() == count
+  }
+  let app = michi.router().recover_error(Explain {}).on_sync_with("POST", "/:name", [michi.check_input(v.Query, Check {})], Show {})
+  for (path, status) in [("/x", 400), ("/x?name=a&name=b", 400), ("/x?name=", 422)] {
+    let res = await app.fetch(http.post(path))
+    assert res.status == status && bytes.from_utf8(res.body).unwrap() == "query.name"
+  }
+}
