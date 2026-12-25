@@ -60,3 +60,18 @@ snapshots は列挙した URL をソケットなしで GET し、非成功応答
 - パスの先頭をセグメント単位で置換します。空のプレフィックスは置換なしです。クエリ、メソッド、本文は保持します。転送する要求ヘッダーは Accept、Accept-Language、Accept-Encoding、Content-Type、Content-Encoding、If-None-Match、If-Modified-Since のみです。Host、認証情報、Cookie、Forwarded 系は転送しません。
 - 両方向で Connection 指定とホップ単位のヘッダーを除外し、Content-Length は通信層に任せます。上流応答の複数 Set-Cookie は保持します。Cookie のスコープは上流側で調整してください。
 - 接続エラーは 502、期限超過は 504。stream は要求を 64 KiB まで読み、応答は逐次転送します。送信開始後の読み取り失敗はストリームを中断し、切断時には上流を閉じます。直接送信するため after での応答書き換えは適用されません。
+
+## 契約からの生成
+
+[api.json](../examples/contract/api.json) を編集して、次のコマンドで [登録処理と RPC](../examples/contract/src/generated.shiki)、[OpenAPI 3.1](../examples/contract/openapi.json)、[TypeScript SDK](../examples/contract/sdk.ts) を再生成します。プロジェクト管理下の信頼できる定義を入力し、生成物もコミットしてください。
+
+```sh
+python3 scripts/generate.py examples/contract/api.json examples/contract
+python3 scripts/test_contract.py
+```
+
+- DTO とルートは明示的に定義します。任意の Shiki ソースのリフレクションは行いません。models は String、Int、F64、Bool とそれらの配列、optional と wire を扱います。必須文字列には enum と minLength を指定できます。未知の型は生成時にエラーにします。パスは固定セグメントと必須の :name、クエリは必須文字列・非空の反復文字列、ヘッダーは必須文字列です。groups.prefix はパスに展開します。
+- 以前の `await michi.with_json[Note](ctx, create)` の代わりに [Notes](../examples/contract/src/main.shiki) のように CreateHandler を実装して `api.register_create(app, Notes {})` で登録します。生成コードが入力の変換・制約チェック後に input.body を渡します。DTO ごとの手書き Handler は不要です。Shiki #783 の制約があるため、ルーターの汎用メソッドに非同期関数を直接渡す構文は使いません。生成しないルートでは with_json を引き続き利用できます。
+- Shiki クライアントは api.read に rpc.Local または rpc.Remote と ReadInput を渡します。既知の JSON 応答をステータス別の列挙型で返します。エンコード、通信、未定義のステータス、デコード失敗は rpc.Failure で区別します。Remote は内部 HTTP 向けで、HTTPS や独自認証には rpc.Transport を実装してください。
+- [SDK の例](../examples/contract/smoke.ts) は baseURL、authorization、fetch を指定できます。未定義ステータスは Response を投げます。型はコンパイル時の保証であり、JSON 応答の実行時スキーマ検証は含みません。定義済み応答は JSON 本文を伴うものに限ります。入力エラー 400・422 は既定では別処理です。
+- テスト環境は Python 3.12、openapi-spec-validator 0.9.0、Node.js 24、TypeScript 5.9.3 です。生成差分、OpenAPI の適合性、型違いの拒否、両クライアントのローカル HTTP 疎通を検査します。

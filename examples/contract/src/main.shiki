@@ -1,0 +1,89 @@
+import generated as api
+import michi
+import michi.rpc
+import std.http
+
+struct Notes {}
+impl api.CreateHandler for Notes {
+  async fn create(self: Self, _ctx: michi.Context, input: api.CreateInput) -> Result[api.CreateReply, michi.Error] effects { Async } {
+    if input.body.display_name == "taken" {
+      return Ok(api.Create409(api.Problem { message: "duplicate" }))
+    }
+    Ok(api.Create201(input.body))
+  }
+}
+impl api.ReplaceHandler for Notes {
+  async fn replace(self: Self, _ctx: michi.Context, input: api.ReplaceInput) -> Result[api.ReplaceReply, michi.Error] effects { Async } {
+    Ok(api.Replace200(input.body))
+  }
+}
+impl api.RenameHandler for Notes {
+  async fn rename(self: Self, _ctx: michi.Context, input: api.RenameInput) -> Result[api.RenameReply, michi.Error] effects { Async } {
+    Ok(api.Rename200(input.body))
+  }
+}
+impl api.ReadHandler for Notes {
+  async fn read(self: Self, _ctx: michi.Context, input: api.ReadInput) -> Result[api.ReadReply, michi.Error] effects { Async } {
+    if input.id == "missing" {
+      return Ok(api.Read404(api.Problem { message: "missing" }))
+    }
+    Ok(api.Read200(api.Note { display_name: input.id + input.client, kind: "memo", tags: Some(input.tag) }))
+  }
+}
+
+fn app() -> michi.Router {
+  let app = api.register_create(michi.router(), Notes {})
+  let updated = api.register_replace(app, Notes {})
+  api.register_read(api.register_rename(updated, Notes {}), Notes {})
+}
+
+async fn exercise(client: dyn rpc.Transport + Send + Sync) -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  let input = api.ReadInput { id: "日本 +", tag: ["x+y", "a&b"], client: "rpc" }
+  let api.Read200(note) = (await api.read(client, input)).unwrap() else {
+    return Err("expected 200")
+  }
+  assert note.display_name == "日本 +rpc" && note.tags == Some(input.tag)
+  let api.Read404(problem) = (await api.read(client, api.ReadInput { id: "missing", ..input })).unwrap() else {
+    return Err("expected 404")
+  }
+  assert problem.message == "missing"
+  Ok(())
+}
+
+struct Unavailable { offline: Bool }
+impl rpc.Transport for Unavailable {
+  async fn send(self: Self, _req: http.Request) -> Result[http.Response, String] effects { Async } {
+    if self.offline {
+      return Err("offline")
+    }
+    http.text(200, "malformed")
+  }
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
+  let routes = app()
+  let input = api.ReadInput { id: "a", tag: ["test"], client: "test" }
+  let Err(rpc.TransportError(_)) = await api.read(Unavailable { offline: true }, input) else {
+    return Err("expected transport error")
+  }
+  let Err(rpc.Decode(_)) = await api.read(Unavailable { offline: false }, input) else {
+    return Err("expected decode error")
+  }
+  (await exercise(rpc.Local { app: routes }))?
+  for (raw, status) in [("{}", 400), ("{\"displayName\":\"\",\"kind\":\"todo\"}", 422), ("{\"displayName\":\"x\",\"kind\":\"memo\"}", 201)] {
+    let req = http.post("/v1/notes").with_json_body(raw)?
+    assert (await routes.fetch(req)).status == status
+  }
+  let addr = "127.0.0.1:18770"
+  let server = await Http.listen(addr)?
+  defer {
+    let _ = await Http.close(server)
+  }
+  if (await Cli.args()?).contains("sdk") {
+    return await michi.serve(server, routes, michi.ServeConfig { count: 6, .. })
+  }
+  let tasks = await Task.join(michi.serve(server, routes, michi.ServeConfig { count: 2, .. }), exercise(rpc.Remote { address: addr }))
+  for result in tasks { result? }
+  println("RPC OK")
+  Ok(())
+}

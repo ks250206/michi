@@ -1,0 +1,301 @@
+module generated
+
+import michi
+import michi.validation as v
+import michi.rpc
+import std.http
+import std.url
+import std.bytes
+
+@serde(deny_unknown_fields)
+pub struct Note {
+  @serde(rename = "displayName") pub display_name: String,
+  pub kind: String,
+  @serde(skip_if_none) pub tags: Option[Array[String]],
+}
+
+@serde(deny_unknown_fields)
+pub struct Rename {
+  pub name: String,
+}
+
+@serde(deny_unknown_fields)
+pub struct Problem {
+  pub message: String,
+}
+
+pub struct CreateInput {
+  pub body: Note,
+}
+pub enum CreateReply {
+  Create201(Note),
+  Create409(Problem),
+}
+pub trait CreateHandler {
+  async fn create(self: Self, ctx: michi.Context, input: CreateInput) -> Result[CreateReply, michi.Error] effects { Async, Clock, Network, Console }
+}
+struct CreateRoute { service: dyn CreateHandler + Send + Sync }
+impl michi.Handler for CreateRoute {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console } {
+    let body = michi.json_body[Note](ctx)?
+    if body.display_name.len() < 1 {
+      return Err(michi.InvalidInput(422, "json", "displayName"))
+    }
+    if !["memo", "todo"].contains(body.kind) {
+      return Err(michi.InvalidInput(422, "json", "kind"))
+    }
+    let service = self.service
+    let input = CreateInput { body }
+    match await service.create(ctx, input)? {
+      Create201(value) => michi.json(http.StatusCustom(201), value),
+      Create409(value) => michi.json(http.StatusCustom(409), value),
+    }
+  }
+}
+pub fn register_create(app: michi.Router, service: dyn CreateHandler + Send + Sync) -> michi.Router {
+  app.on("POST", "/v1/notes", CreateRoute { service })
+}
+
+fn build_create(input: CreateInput) -> Result[http.Request, String] {
+  let path = ["", "v1", "notes"].join("/")
+  let query: Array[(String, String)] = []
+  let req = http.request("POST", if query.is_empty() { path } else { path + "?" + url.build_query(query)? })
+  req.with_json_body(Json.encode(input.body)?)
+}
+pub async fn create(transport: dyn rpc.Transport + Send + Sync, input: CreateInput) -> Result[CreateReply, rpc.Failure] effects { Async, Clock, Network, Console } {
+  let req = match build_create(input) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.Encode(e))
+    },
+  }
+  let res = match await transport.send(req) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.TransportError(e))
+    },
+  }
+  match res.status {
+    201 => {
+      let raw = bytes.from_utf8(res.body).ok().ok_or(rpc.Decode("invalid UTF-8"))?
+      let parsed: Result[Note, String] = Json.decode(raw)
+      match parsed {
+        Ok(value) => Ok(Create201(value)),
+        Err(e) => Err(rpc.Decode(e)),
+      }
+    },
+    409 => {
+      let raw = bytes.from_utf8(res.body).ok().ok_or(rpc.Decode("invalid UTF-8"))?
+      let parsed: Result[Problem, String] = Json.decode(raw)
+      match parsed {
+        Ok(value) => Ok(Create409(value)),
+        Err(e) => Err(rpc.Decode(e)),
+      }
+    },
+    _ => Err(rpc.Unexpected(res)),
+  }
+}
+
+pub struct ReplaceInput {
+  pub id: String,
+  pub body: Note,
+}
+pub enum ReplaceReply {
+  Replace200(Note),
+}
+pub trait ReplaceHandler {
+  async fn replace(self: Self, ctx: michi.Context, input: ReplaceInput) -> Result[ReplaceReply, michi.Error] effects { Async, Clock, Network, Console }
+}
+struct ReplaceRoute { service: dyn ReplaceHandler + Send + Sync }
+impl michi.Handler for ReplaceRoute {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console } {
+    let id = v.read(ctx, v.Path)?.text("id")?
+    let body = michi.json_body[Note](ctx)?
+    if body.display_name.len() < 1 {
+      return Err(michi.InvalidInput(422, "json", "displayName"))
+    }
+    if !["memo", "todo"].contains(body.kind) {
+      return Err(michi.InvalidInput(422, "json", "kind"))
+    }
+    let service = self.service
+    let input = ReplaceInput { id, body }
+    match await service.replace(ctx, input)? {
+      Replace200(value) => michi.json(http.StatusCustom(200), value),
+    }
+  }
+}
+pub fn register_replace(app: michi.Router, service: dyn ReplaceHandler + Send + Sync) -> michi.Router {
+  app.on("PUT", "/v1/notes/:id", ReplaceRoute { service })
+}
+
+fn build_replace(input: ReplaceInput) -> Result[http.Request, String] {
+  let path = ["", "v1", "notes", rpc.segment(input.id)?].join("/")
+  let query: Array[(String, String)] = []
+  let req = http.request("PUT", if query.is_empty() { path } else { path + "?" + url.build_query(query)? })
+  req.with_json_body(Json.encode(input.body)?)
+}
+pub async fn replace(transport: dyn rpc.Transport + Send + Sync, input: ReplaceInput) -> Result[ReplaceReply, rpc.Failure] effects { Async, Clock, Network, Console } {
+  let req = match build_replace(input) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.Encode(e))
+    },
+  }
+  let res = match await transport.send(req) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.TransportError(e))
+    },
+  }
+  match res.status {
+    200 => {
+      let raw = bytes.from_utf8(res.body).ok().ok_or(rpc.Decode("invalid UTF-8"))?
+      let parsed: Result[Note, String] = Json.decode(raw)
+      match parsed {
+        Ok(value) => Ok(Replace200(value)),
+        Err(e) => Err(rpc.Decode(e)),
+      }
+    },
+    _ => Err(rpc.Unexpected(res)),
+  }
+}
+
+pub struct RenameInput {
+  pub id: String,
+  pub body: Rename,
+}
+pub enum RenameReply {
+  Rename200(Rename),
+}
+pub trait RenameHandler {
+  async fn rename(self: Self, ctx: michi.Context, input: RenameInput) -> Result[RenameReply, michi.Error] effects { Async, Clock, Network, Console }
+}
+struct RenameRoute { service: dyn RenameHandler + Send + Sync }
+impl michi.Handler for RenameRoute {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console } {
+    let id = v.read(ctx, v.Path)?.text("id")?
+    let body = michi.json_body[Rename](ctx)?
+    if body.name.len() < 1 {
+      return Err(michi.InvalidInput(422, "json", "name"))
+    }
+    let service = self.service
+    let input = RenameInput { id, body }
+    match await service.rename(ctx, input)? {
+      Rename200(value) => michi.json(http.StatusCustom(200), value),
+    }
+  }
+}
+pub fn register_rename(app: michi.Router, service: dyn RenameHandler + Send + Sync) -> michi.Router {
+  app.on("PATCH", "/v1/notes/:id", RenameRoute { service })
+}
+
+fn build_rename(input: RenameInput) -> Result[http.Request, String] {
+  let path = ["", "v1", "notes", rpc.segment(input.id)?].join("/")
+  let query: Array[(String, String)] = []
+  let req = http.request("PATCH", if query.is_empty() { path } else { path + "?" + url.build_query(query)? })
+  req.with_json_body(Json.encode(input.body)?)
+}
+pub async fn rename(transport: dyn rpc.Transport + Send + Sync, input: RenameInput) -> Result[RenameReply, rpc.Failure] effects { Async, Clock, Network, Console } {
+  let req = match build_rename(input) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.Encode(e))
+    },
+  }
+  let res = match await transport.send(req) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.TransportError(e))
+    },
+  }
+  match res.status {
+    200 => {
+      let raw = bytes.from_utf8(res.body).ok().ok_or(rpc.Decode("invalid UTF-8"))?
+      let parsed: Result[Rename, String] = Json.decode(raw)
+      match parsed {
+        Ok(value) => Ok(Rename200(value)),
+        Err(e) => Err(rpc.Decode(e)),
+      }
+    },
+    _ => Err(rpc.Unexpected(res)),
+  }
+}
+
+pub struct ReadInput {
+  pub id: String,
+  pub tag: Array[String],
+  pub client: String,
+}
+pub enum ReadReply {
+  Read200(Note),
+  Read404(Problem),
+}
+pub trait ReadHandler {
+  async fn read(self: Self, ctx: michi.Context, input: ReadInput) -> Result[ReadReply, michi.Error] effects { Async, Clock, Network, Console }
+}
+struct ReadRoute { service: dyn ReadHandler + Send + Sync }
+impl michi.Handler for ReadRoute {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console } {
+    let id = v.read(ctx, v.Path)?.text("id")?
+    let mut tag: Array[String] = []
+    for value in v.read(ctx, v.Query)?.many("tag")? { tag = tag.push(value.as_string().unwrap()) }
+    if tag.is_empty() {
+      return Err(michi.InvalidInput(400, "query", "tag"))
+    }
+    let client = v.read(ctx, v.Headers)?.text("X-Client")?
+    let service = self.service
+    let input = ReadInput { id, tag, client }
+    match await service.read(ctx, input)? {
+      Read200(value) => michi.json(http.StatusCustom(200), value),
+      Read404(value) => michi.json(http.StatusCustom(404), value),
+    }
+  }
+}
+pub fn register_read(app: michi.Router, service: dyn ReadHandler + Send + Sync) -> michi.Router {
+  app.on("GET", "/v1/notes/:id", ReadRoute { service })
+}
+
+fn build_read(input: ReadInput) -> Result[http.Request, String] {
+  let path = ["", "v1", "notes", rpc.segment(input.id)?].join("/")
+  let mut query: Array[(String, String)] = []
+  if input.tag.is_empty() {
+    return Err("empty tag")
+  }
+  for val in input.tag { query = query.push(("tag", val)) }
+  let mut req = http.request("GET", if query.is_empty() { path } else { path + "?" + url.build_query(query)? })
+  req = req.with_header("X-Client", input.client)
+  Ok(req)
+}
+pub async fn read(transport: dyn rpc.Transport + Send + Sync, input: ReadInput) -> Result[ReadReply, rpc.Failure] effects { Async, Clock, Network, Console } {
+  let req = match build_read(input) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.Encode(e))
+    },
+  }
+  let res = match await transport.send(req) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.TransportError(e))
+    },
+  }
+  match res.status {
+    200 => {
+      let raw = bytes.from_utf8(res.body).ok().ok_or(rpc.Decode("invalid UTF-8"))?
+      let parsed: Result[Note, String] = Json.decode(raw)
+      match parsed {
+        Ok(value) => Ok(Read200(value)),
+        Err(e) => Err(rpc.Decode(e)),
+      }
+    },
+    404 => {
+      let raw = bytes.from_utf8(res.body).ok().ok_or(rpc.Decode("invalid UTF-8"))?
+      let parsed: Result[Problem, String] = Json.decode(raw)
+      match parsed {
+        Ok(value) => Ok(Read404(value)),
+        Err(e) => Err(rpc.Decode(e)),
+      }
+    },
+    _ => Err(rpc.Unexpected(res)),
+  }
+}
