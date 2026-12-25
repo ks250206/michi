@@ -81,6 +81,31 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 
 `ws` はアップグレード前にミドルウェアを実行します。接続が終わると michi がソケットを閉じます。`stream` は before を通過後、応答の送信と終了をハンドラに委ねます。送信後に after は実行されません。[ループバック例](examples/loopback/src/main.shiki)は SSE、認証による拒否、WebSocket、`michi.static.Files` の ETag とパス検査を実通信で確認します。
 
+## Native AOT と WASI 0.2
+
+#763 のコンパイラでは、コルーチン内の非同期トレイトオブジェクト呼び出しが `SHK-B001` になります。コンパイルするアプリは `michi.table` を直接 import し、ルートにアプリの enum を割り当て、名前付きの非同期関数に渡してください。インタプリタ向けの `michi.router()` も同じテーブルと Context を使用しています。トレイト版の組み込みミドルウェアはこの入口では使えないため、必要な認証などは dispatch 内で実行します。
+
+- [WASI の例](examples/wasi/src/main.shiki)は `table.fetch` で HTTP を処理します。Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
+- [Native の例](examples/native/src/main.shiki)は `table.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
+
+```sh
+examples/wasi/smoke.sh wasmtime
+examples/wasi/smoke.sh spin
+(cd examples/native && shiki build --target native -o ../../target-native && ../../target-native --policy policy.json)
+```
+
+これらのビルドには #763 のセルフホストコンパイラを使います。上記のソースから CLI を作った場合は、michi のルートで以下を実行してからビルドしてください。Native 用ホストライブラリのビルドは WASI のみなら省略できます。
+
+```sh
+export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
+(
+  cd ../shiki-lang
+  cargo build --locked -p shiki-cli --features stage1-builder --bin stage1
+  target/debug/stage1 "$SHIKI_STAGE2_BIN"
+  cargo build --release --locked -p shiki-host-providers --no-default-features --features tasks,http,http2,websocket,https,db,sql
+)
+```
+
 [設計書](DESIGN.md)は当初の構想とロードマップです。現在の API はこの README とテストを参照してください。
 
 ## License

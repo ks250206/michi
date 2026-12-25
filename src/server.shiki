@@ -5,20 +5,8 @@ import context
 import std.web
 import router.{Router, Plan, prepare, finish, Upgrade, Streaming, Call, SyncCall, Reply}
 
-pub struct ServeConfig {
-  pub count: Int = 0,
-  pub limit: Int = 8,
-  pub max_connections: Option[Int] = None,
-  pub max_h2_streams: Option[Int] = None,
-  pub response_timeout_ms: Option[Int] = None,
-  pub body_limit: Int = 65536,
-}
-
-impl ServeConfig {
-  pub fn options(self: Self) -> web.ServeOptions {
-    web.ServeOptions { count: self.count, limit: self.limit, max_connections: self.max_connections, max_h2_streams: self.max_h2_streams, response_timeout_ms: self.response_timeout_ms }
-  }
-}
+pub import transport.{ServeConfig, events}
+import transport.{request}
 
 // Buffered std.web callbacks receive a Request only. Use serve_stream for
 // peer addresses, upgrades and streaming handlers.
@@ -40,7 +28,7 @@ async fn buffered(app: Router, plan: Plan, item: web.StreamIncoming, limit: Int)
 }
 
 pub async fn incoming(app: Router, item: web.StreamIncoming, limit: Int) -> Result[Unit, String] effects { Async, Network, Clock, Console, FileSystem } {
-  let req = http.Request { method: item.method, path: item.path, headers: item.headers, body: [] }
+  let req = request(item)
   let plan = await prepare(app, req, Some(item.remote_addr))
   match plan.action {
     Upgrade(handler) => {
@@ -86,15 +74,6 @@ pub async fn serve_stream(server: HttpServer, app: Router, config: ServeConfig) 
     await incoming(app, item, config.body_limit)
   }
   await web.serve_stream(server, handle, config.options())
-}
-
-pub async fn events(item: web.StreamIncoming, messages: Array[http.ServerEvent]) -> Result[Unit, String] effects { Async, Network } {
-  let body = await web.respond_events(item, web.stream_options())?
-  defer {
-    let _ = await Io.close(body)
-  }
-  for message in messages { await web.send_event(body, message)? }
-  Ok(())
 }
 
 pub async fn serve_until_signal(server: HttpServer, app: Router, config: ServeConfig, grace_ms: Int) -> Result[Option[String], String] effects { Async, Network, Clock, Console, Process } {

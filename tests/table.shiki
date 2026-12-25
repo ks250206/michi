@@ -1,0 +1,26 @@
+import michi.table
+import std.http
+import std.bytes
+
+enum Route { User, Edit }
+
+async fn dispatch(route: Route, ctx: table.Context) -> Result[http.Response, table.Error] effects { Async } {
+  match route {
+    User => ctx.text(http.StatusOk, ctx.param("id")?),
+    Edit => ctx.empty(http.StatusCreated),
+  }
+}
+
+@test async fn compiled_dispatch() effects { Async } {
+  let sub = table.routes[Route]().on("GET", "/:id", User).on("PATCH", "/:user", Edit)
+  let routes = table.routes[Route]().group("/v1", sub)
+  let req = http.get("/v1/a%20b")
+  let response = await table.fetch(routes, req, None, dispatch)
+  assert bytes.from_utf8(response.body) == Ok("a b")
+  let head = await table.fetch(routes, http.request("HEAD", req.path), None, dispatch)
+  assert head.status == 200 && head.body.is_empty()
+  let fail = await table.fetch(routes, http.put(req.path), None, dispatch)
+  assert fail.status == 405 && fail.header("allow") == Some("GET, HEAD, PATCH")
+  assert (await table.fetch(routes, http.request("PATCH", req.path), None, dispatch)).status == 201
+  assert routes.on("GET", "/v1/:name", User).check().is_err()
+}

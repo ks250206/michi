@@ -206,23 +206,26 @@ struct CreateUser {
 
 ## 8. 実装ロードマップ
 
+上のコードは設計時の構文案です。実際の登録方法は [README](README.md) と [実行例](examples/) を参照してください。#763 のコンパイラでは、インタプリタ用の Handler とコンパイル用の enum で同じ照合処理を共有します。
+
 ### Phase 1 — コアルーター（MVP）
-- [ ] `shiki.toml` と基本モジュール構成（`src/michi.shiki`, `src/trie.shiki`, `src/context.shiki`, `src/error.shiki`）
-- [ ] Segment Trie ルーター（静的 / `:param` / `*wildcard`、優先順位・重複検出）
-- [ ] HTTP メソッド登録（`get` / `post` / `put` / `patch` / `delete` / `any`）＋同期ヘルパー（`*_sync`）
-- [ ] `group(prefix, sub)`・多段ネスト
-- [ ] 自動 `404` / `405`（`Allow` ヘッダ付き）/ `HEAD` 補完
-- [ ] ミドルウェア（オニオン実行、`cors` / `logger` / `recover_error` / `bearer_auth`）
-- [ ] 通信なしテスト API（`app.fetch(req)`）＋ `web.serve_concurrent` アダプタ
+- [x] `shiki.toml` と基本モジュール構成（`src/lib.shiki`, `src/router.shiki`, `src/table.shiki`, `src/trie.shiki`, `src/context.shiki`）
+- [x] Segment Trie ルーター（静的 / `:param` / `*wildcard`、優先順位・重複検出）
+- [x] HTTP メソッド登録（`get` / `post` / `put` / `patch` / `delete` / `any`）＋同期ヘルパー（`*_sync`）
+- [x] `group(prefix, sub)`・多段ネスト
+- [x] 自動 `404` / `405`（`Allow` ヘッダ付き）/ `HEAD` 補完
+- [x] ミドルウェア（オニオン実行、`cors` / `logger` / `recover_error` / `bearer_auth`）
+- [x] 通信なしテスト API（`app.fetch(req)`）＋ `web.serve_concurrent` アダプタ
 
 ### Phase 2 — 型付きハンドラ・ストリーミング・実用機能
-- [ ] `Codec` ベースの `post_json` / `put_json` / `patch_json`・`422` バリデーション変換ヘルパー
-- [ ] `web.serve_stream` 連携・SSE ヘルパー（`#705` / ADR 0383）
-- [ ] 静的ファイル配信ミドルウェア（トラバーサル防止・`ETag`・`Cache-Control`、コアとは別モジュール `michi.static` に分離して WASI 0.2 コア互換を維持）
-- [ ] WASI 0.2（`wasmtime serve`）および Fermyon Spin（`spin.toml` ＋ `spin up`）テンプレート・動作検証テストの追加
+- [x] `Codec` ベースの `json_body` / `with_json` と `422` 変換ヘルパー
+- [ ] `post_json` / `put_json` / `patch_json` の直接登録
+- [x] `web.serve_stream` 連携・SSE ヘルパー（`#705` / ADR 0383）
+- [x] 静的ファイル配信ハンドラ（トラバーサル防止・`ETag`・`Cache-Control`、コアとは別モジュール `michi.static` に分離して WASI 0.2 コア互換を維持）
+- [x] WASI 0.2（`wasmtime serve`）および Fermyon Spin（`spin.toml` ＋ `spin up`）テンプレート・動作検証テストの追加
 
 ### Phase 3 — `shiki-lang` v0.11.0 連携
-- [ ] 同一ポート WebSocket ルート `router.ws(...)`（`#763`）
-- [ ] `ctx.remote_addr` と IP レート制限ミドルウェア（`#763`）
-- [ ] 同時接続上限・応答タイムアウト設定の公開（`#763`）
+- [x] 同一ポート WebSocket ルート `router.ws(...)`（`#763`）
+- [x] `ctx.remote_addr` と IP レート制限ミドルウェア（`#763`）
+- [x] 同時接続上限・応答タイムアウト設定の公開（`#763`）
 - [ ] エフェクトグループを活用したルーター API の簡潔化（`#730`）
