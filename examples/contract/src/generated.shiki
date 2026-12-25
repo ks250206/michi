@@ -175,7 +175,7 @@ impl michi.Handler for RenameRoute {
   async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console } {
     let id = v.read(ctx, v.Path)?.text("id")?
     let body = michi.json_body[Rename](ctx)?
-    if body.name.len() < 1 {
+    if body.name.len() < 2 {
       return Err(michi.InvalidInput(422, "json", "name"))
     }
     let service = self.service
@@ -217,6 +217,55 @@ pub async fn rename(transport: dyn rpc.Transport + Send + Sync, input: RenameInp
         Err(e) => Err(rpc.Decode(e)),
       }
     },
+    _ => Err(rpc.Unexpected(res)),
+  }
+}
+
+pub struct RemoveInput {
+  pub id: String,
+}
+pub enum RemoveReply {
+  Remove204,
+}
+pub trait RemoveHandler {
+  async fn remove(self: Self, ctx: michi.Context, input: RemoveInput) -> Result[RemoveReply, michi.Error] effects { Async, Clock, Network, Console }
+}
+struct RemoveRoute { service: dyn RemoveHandler + Send + Sync }
+impl michi.Handler for RemoveRoute {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console } {
+    let id = v.read(ctx, v.Path)?.text("id")?
+    let service = self.service
+    let input = RemoveInput { id }
+    match await service.remove(ctx, input)? {
+      Remove204 => Ok(http.empty(204)),
+    }
+  }
+}
+pub fn register_remove(app: michi.Router, service: dyn RemoveHandler + Send + Sync) -> michi.Router {
+  app.on("DELETE", "/v1/notes/:id", RemoveRoute { service })
+}
+
+fn build_remove(input: RemoveInput) -> Result[http.Request, String] {
+  let path = ["", "v1", "notes", rpc.segment(input.id)?].join("/")
+  let query: Array[(String, String)] = []
+  let req = http.request("DELETE", if query.is_empty() { path } else { path + "?" + url.build_query(query)? })
+  Ok(req)
+}
+pub async fn remove(transport: dyn rpc.Transport + Send + Sync, input: RemoveInput) -> Result[RemoveReply, rpc.Failure] effects { Async, Clock, Network, Console } {
+  let req = match build_remove(input) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.Encode(e))
+    },
+  }
+  let res = match await transport.send(req) {
+    Ok(r) => r,
+    Err(e) => {
+      return Err(rpc.TransportError(e))
+    },
+  }
+  match res.status {
+    204 => Ok(Remove204),
     _ => Err(rpc.Unexpected(res)),
   }
 }

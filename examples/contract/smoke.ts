@@ -1,4 +1,4 @@
-import {create, read, replace, rename, Options} from "./sdk"
+import {create, read, replace, rename, remove, Options} from "./sdk"
 
 function check(value: boolean) {
   if (!value) throw new Error("unexpected API result")
@@ -32,6 +32,8 @@ async function run() {
   check(missing.status === 404 && missing.body.message === "missing")
   check((await replace(options, {id: "1", body: note})).body.kind === "memo")
   check((await rename(options, {id: "1", body: {name: "new"}})).body.name === "new")
+  const empty = await remove(options, {id: "1"})
+  check(empty.status === 204 && !("body" in empty))
   console.log("TypeScript SDK OK")
 }
 

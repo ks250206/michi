@@ -67,6 +67,21 @@ export async function rename(options: Options, input: RenameInput): Promise<Rena
     default: throw response
   }
 }
+export type RemoveInput = {
+  id: string
+}
+export type RemoveReply =
+  | {status: 204}
+export async function remove(options: Options, input: RemoveInput): Promise<RemoveReply> {
+  const url = new URL(options.baseURL.replace(/\/$/, "") + `/v1/notes/${segment(input.id)}`)
+  const headers = new Headers()
+  if (options.authorization) headers.set("authorization", options.authorization)
+  const response = await (options.fetch ?? fetch)(url, {method: "DELETE", headers})
+  switch (response.status) {
+    case 204: return {status: 204}
+    default: throw response
+  }
+}
 export type ReadInput = {
   id: string
   tag: string[]

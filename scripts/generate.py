@@ -87,8 +87,12 @@ def compile_spec(api):
                 require(method not in ("GET", "DELETE"), "unexpected request body")
                 result["requestBody"] = {"required": True, "content": content(op["body"])}
             for status, model in op["responses"].items():
-                require(re.fullmatch("[2-5][0-9]{2}", status) and status not in ("204","304"), status)
-                result["responses"][status] = {"description": model, "content": content(model)}
+                require(re.fullmatch("[2-5][0-9]{2}", status) and status != "304", status)
+                if status == "204":
+                    require(model is None, "204 must have a null response type")
+                    result["responses"][status] = {"description": "No Content"}
+                else:
+                    result["responses"][status] = {"description": model, "content": content(model)}
             require(result["responses"], "missing responses")
             for code in ("400", "422"):
                 result["responses"].setdefault(code, {"description": "Invalid input"})
@@ -134,7 +138,8 @@ def binding(op, models):
     yield "}"
     yield f"pub enum {cap}Reply {{"
     for code, model in op["responses"].items():
-        yield f"  {cap}{code}({model}),"
+        payload = "" if code == "204" else f"({model})"
+        yield f"  {cap}{code}{payload},"
     yield "}"
     yield f"""pub trait {cap}Handler {{
   async fn {name}(self: Self, ctx: michi.Context, input: {cap}Input) -> Result[{cap}Reply,michi.Error] {EFFECTS}
@@ -166,7 +171,10 @@ impl michi.Handler for {cap}Route {{
     let input = {cap}Input {{ {", ".join(fields)} }}
     match await service.{name}(ctx,input)? {{"""
     for code in op["responses"]:
-        yield f'      {cap}{code}(value) => michi.json(http.StatusCustom({code}),value),'
+        if code == "204":
+            yield f'      {cap}204 => Ok(http.empty(204)),'
+        else:
+            yield f'      {cap}{code}(value) => michi.json(http.StatusCustom({code}),value),'
     yield f"""    }}
   }}
 }}
@@ -209,6 +217,9 @@ pub async fn {name}(transport: dyn rpc.Transport + Send + Sync, input: {cap}Inpu
   }}
   match res.status {{"""
     for code, model in op["responses"].items():
+        if code == "204":
+            yield f"    204 => Ok({cap}204),"
+            continue
         yield f"""    {code} => {{
       let raw = bytes.from_utf8(res.body).ok().ok_or(rpc.Decode("invalid UTF-8"))?
       let parsed: Result[{model},String] = Json.decode(raw)
@@ -247,7 +258,8 @@ function segment(value: string) {
         yield "}"
         yield f'export type {cap}Reply ='
         for code, model in op["responses"].items():
-            yield f'  | {{status: {code}; body: {model}}}'
+            member = "" if code == "204" else f"; body: {model}"
+            yield f'  | {{status: {code}{member}}}'
         yield f'export async function {op["name"]}(options: Options, input: {cap}Input): Promise<{cap}Reply> {{'
         path = re.sub(r":(\w+)", lambda m: "$"+"{segment(input."+m[1]+")}", op["full"])
         yield '  const url = new URL(options.baseURL.replace(/\\/$/, "") + '+chr(96)+path+chr(96)+')'
@@ -269,7 +281,8 @@ function segment(value: string) {
         yield f'  const response = await (options.fetch ?? fetch)(url, {{method: "{op["method"]}", headers{body}}})'
         yield '  switch (response.status) {'
         for code in op["responses"]:
-            yield f'    case {code}: return {{status: {code}, body: await response.json()}}'
+            value = "" if code == "204" else ", body: await response.json()"
+            yield f'    case {code}: return {{status: {code}{value}}}'
         yield '    default: throw response\n  }\n}'
 
 

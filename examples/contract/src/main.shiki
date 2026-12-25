@@ -22,6 +22,11 @@ impl api.RenameHandler for Notes {
     Ok(api.Rename200(input.body))
   }
 }
+impl api.RemoveHandler for Notes {
+  async fn remove(self: Self, _ctx: michi.Context, _input: api.RemoveInput) -> Result[api.RemoveReply, michi.Error] effects { Async } {
+    Ok(api.Remove204)
+  }
+}
 impl api.ReadHandler for Notes {
   async fn read(self: Self, _ctx: michi.Context, input: api.ReadInput) -> Result[api.ReadReply, michi.Error] effects { Async } {
     if input.id == "missing" {
@@ -34,7 +39,8 @@ impl api.ReadHandler for Notes {
 fn app() -> michi.Router {
   let app = api.register_create(michi.router(), Notes {})
   let updated = api.register_replace(app, Notes {})
-  api.register_read(api.register_rename(updated, Notes {}), Notes {})
+  let renamed = api.register_rename(updated, Notes {})
+  api.register_read(api.register_remove(renamed, Notes {}), Notes {})
 }
 
 async fn exercise(client: dyn rpc.Transport + Send + Sync) -> Result[Unit, String] effects { Async, Clock, Network, Console } {
@@ -47,6 +53,7 @@ async fn exercise(client: dyn rpc.Transport + Send + Sync) -> Result[Unit, Strin
     return Err("expected 404")
   }
   assert problem.message == "missing"
+  assert (await api.remove(client, api.RemoveInput { id: "example" })).unwrap() == api.Remove204
   Ok(())
 }
 
@@ -74,15 +81,21 @@ async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console
     let req = http.post("/v1/notes").with_json_body(raw)?
     assert (await routes.fetch(req)).status == status
   }
+  // JSON Schema counts Unicode code points, including combining characters.
+  for (name, status) in [("日", 422), ("📝", 422), ("日本", 200), ("é", 200)] {
+    let raw = Json.encode(api.Rename { name })?
+    let req = http.request("PATCH", "/v1/notes/1").with_json_body(raw)?
+    assert (await routes.fetch(req)).status == status
+  }
   let addr = "127.0.0.1:18770"
   let server = await Http.listen(addr)?
   defer {
     let _ = await Http.close(server)
   }
   if (await Cli.args()?).contains("sdk") {
-    return await michi.serve(server, routes, michi.ServeConfig { count: 6, .. })
+    return await michi.serve(server, routes, michi.ServeConfig { count: 7, .. })
   }
-  let tasks = await Task.join(michi.serve(server, routes, michi.ServeConfig { count: 2, .. }), exercise(rpc.Remote { address: addr }))
+  let tasks = await Task.join(michi.serve(server, routes, michi.ServeConfig { count: 3, .. }), exercise(rpc.Remote { address: addr }))
   for result in tasks { result? }
   println("RPC OK")
   Ok(())

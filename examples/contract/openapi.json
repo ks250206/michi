@@ -44,7 +44,7 @@
         "additionalProperties": false,
         "properties": {
           "name": {
-            "minLength": 1,
+            "minLength": 2,
             "type": "string"
           }
         },
@@ -106,6 +106,30 @@
       }
     },
     "/v1/notes/{id}": {
+      "delete": {
+        "operationId": "remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "422": {
+            "description": "Invalid input"
+          }
+        }
+      },
       "get": {
         "operationId": "read",
         "parameters": [
