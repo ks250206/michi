@@ -52,3 +52,11 @@ site に共通 Layout を渡し、View ごとに型付き Page を作ります�
 ```
 
 snapshots は列挙した URL をソケットなしで GET し、非成功応答や HTML 以外で失敗します。公開ページだけを列挙してください。Python 3.10 以降で未作成の出力先を指定します。/ は index.html、/people/mika は people/mika/index.html（--flat なら people/mika.html）です。重複、危険なパス、既存出力はエラーになります。
+
+## リバースプロキシ
+
+[ローカルの上流と疎通する例](../examples/proxy/src/main.shiki) のように `proxy.upstream("127.0.0.1:18768", "/api", "/v1", 2000)?` を認証の内側で使います。アドレスはアプリ側で固定し、Shiki ポリシーの network に必要な宛先だけを列挙します。平文 HTTP のため信頼できる内部接続に限定してください。リダイレクトは追跡しません。
+
+- パスの先頭をセグメント単位で置換します。空のプレフィックスは置換なしです。クエリ、メソッド、本文は保持します。転送する要求ヘッダーは Accept、Accept-Language、Accept-Encoding、Content-Type、Content-Encoding、If-None-Match、If-Modified-Since のみです。Host、認証情報、Cookie、Forwarded 系は転送しません。
+- 両方向で Connection 指定とホップ単位のヘッダーを除外し、Content-Length は通信層に任せます。上流応答の複数 Set-Cookie は保持します。Cookie のスコープは上流側で調整してください。
+- 接続エラーは 502、期限超過は 504。stream は要求を 64 KiB まで読み、応答は逐次転送します。送信開始後の読み取り失敗はストリームを中断し、切断時には上流を閉じます。直接送信するため after での応答書き換えは適用されません。

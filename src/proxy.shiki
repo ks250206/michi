@@ -1,0 +1,128 @@
+module proxy
+
+import std.http
+import std.web
+import std.url
+import context.{Context, Error, BadRequest}
+import router.{Handler, StreamHandler}
+import host
+import trie
+
+pub struct Upstream {
+  address: String,
+  strip: String,
+  prefix: String,
+  timeout_ms: Int,
+}
+
+fn valid_path(path: String) -> Bool {
+  if path.contains("?") || path.contains("#") || path.contains("//") {
+    return false
+  }
+  let Ok(parts) = trie.decode(path) else {
+    return false
+  }
+  for part in parts {
+    if part == "." || part == ".." || part.contains("%") || part.contains(";") {
+      return false
+    }
+  }
+  true
+}
+
+pub fn upstream(address: String, strip: String, prefix: String, timeout_ms: Int) -> Result[Upstream, String] {
+  let parsed = url.parse("http://" + address)?
+  let _ = host.request(http.get("/").with_header("host", address))?
+  if parsed.port.is_none() || timeout_ms < 1 {
+    return Err("expected host:port and positive timeout")
+  }
+  for root in [strip, prefix] {
+    if !root.is_empty() && (!valid_path(root) || root.ends_with("/")) {
+      return Err("invalid path prefix")
+    }
+  }
+  Ok(Upstream { address, strip, prefix, timeout_ms })
+}
+
+fn clean(headers: Array[(String, String)], request: Bool) -> Array[(String, String)] {
+  let mut skip = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "host"]
+  for name in http.header_values(headers, "connection").join(",").split(",") {
+    skip = skip.push(name.trim().to_lower())
+  }
+  let mut out: Array[(String, String)] = []
+  for (k, v) in headers {
+    let key = k.to_lower()
+    if skip.contains(key) || key.starts_with(":") { continue }
+    if request && !["accept", "accept-language", "accept-encoding", "content-type", "content-encoding", "if-none-match", "if-modified-since", "user-agent"].contains(key) { continue }
+    out = out.push((k, v))
+  }
+  out
+}
+
+impl Upstream {
+  pub fn rewrite(self: Self, req: http.Request) -> Result[http.Request, Error] {
+    let raw = http.path_only(req)
+    if req.method == "CONNECT" || !valid_path(raw) || req.path.contains("#") || !(raw == self.strip || raw.starts_with(self.strip + "/")) {
+      return Err(BadRequest("invalid proxy path"))
+    }
+    let rest = raw.substring(self.strip.len(), raw.len()).unwrap_or("")
+    let path = self.prefix + (if rest == "" { "/" } else { rest }) + req.path.substring(raw.len(), req.path.len()).unwrap_or("")
+    Ok(http.Request { path, headers: clean(req.headers, true), ..req })
+  }
+}
+
+impl Handler for Upstream {
+  async fn handle(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Network, Clock } {
+    let req = self.rewrite(ctx.req)?
+    match await Task.timeout(self.timeout_ms, web.request(self.address, req)) {
+      Ok(Ok(res)) => Ok(http.Response { headers: clean(res.headers, false), ..res }),
+      Ok(Err(_)) => Ok(http.empty(502)),
+      Err(_) => Ok(http.empty(504)),
+    }
+  }
+}
+
+impl StreamHandler for Upstream {
+  async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, Clock } {
+    let Ok(base) = self.rewrite(ctx.req) else {
+      return await web.respond_whole(item, http.empty(400))
+    }
+    let Ok(full) = await web.read_request(item, 65536) else {
+      return await web.respond_whole(item, http.empty(413))
+    }
+    let req = http.Request { body: full.body, ..base }
+    let opts = web.StreamOptions { idle_ms: self.timeout_ms, .. }
+    let res = match await Task.timeout(self.timeout_ms, web.request_stream(self.address, req, opts)) {
+      Ok(Ok(reply)) => reply,
+      Ok(Err(_)) => {
+        return await web.respond_whole(item, http.empty(502))
+      },
+      Err(_) => {
+        return await web.respond_whole(item, http.empty(504))
+      },
+    }
+    defer {
+      let _ = await Io.close(res.body)
+    }
+    // A per-request disconnect must not terminate the server worker group.
+    let Ok(writer) = await web.respond_stream(item, res.status, clean(res.headers, false), opts) else {
+      return Ok(())
+    }
+    loop {
+      match await Io.read(res.body, 16384) {
+        Ok(Some(chunk)) => {
+          if (await Io.write(writer, chunk)).is_err() {
+            return Ok(())
+          }
+        },
+        Ok(None) => { break },
+        Err(_) => {
+          let _ = await web.abort_stream(writer)
+          return Ok(())
+        },
+      }
+    }
+    let _ = await Io.close(writer)
+    Ok(())
+  }
+}
