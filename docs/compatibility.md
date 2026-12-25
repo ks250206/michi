@@ -21,7 +21,7 @@
 
 1. 複数の実行先を維持するアプリでは [共通の dispatch](../examples/wasi/src/main.shiki) を維持します。接続元などは [Native の例](../examples/native/src/main.shiki) のように外側で補います。サンプルの固定トークンはテスト専用です。
 2. Interpreter だけを使う場合は table の enum ごとの処理を Handler または SyncHandler に分け、同じメソッドとパスを on_with または on_sync_with に渡します。認証はハンドラの前に登録し、独自のエラー整形は recover_error に集約します。認証拒否も含めて以前と同じ要求で比較します。
-3. 個別の with_json から移行する場合は [契約生成の例](features.md) を使えます。Error を網羅的に照合するコードは InvalidInput の分岐を追加してください。独自 Middleware は必要に応じて label、needs_body、deadline を実装します。
+3. 個別の with_json から移行する場合は [契約生成の例](features.md) を使えます。Error を網羅的に照合するコードは InvalidInput の分岐を追加してください。独自 Middleware は必要に応じて label、needs_body、deadline を実装します。応答本文を加工する層は needs_response_body で true を返します。finish_body は本文の加工が完了した時点で呼ばれます。ストリームでは本文加工層の after と finish_body を実行しません。独自 StreamHandler は従来の stream を維持できます。共通のヘッダー処理を使う場合は stream_with を実装してください。
 
 ## 回帰テスト
 

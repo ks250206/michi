@@ -107,7 +107,7 @@ app.check()?
 
 - 先にホストを確定し、その中だけでパス、メソッドを選びます。登録済みホストで 404 や 405 になっても親のルートには戻りません。自動 HEAD、OPTIONS、Allow も選択したホストの範囲内です。
 - 未登録のホストには親に直接登録したルートだけを使います。上の例では 404 です。`app.get("/", Landing {})` を追加すると未登録ホストの `/` だけに応答できます。ホスト登録がないアプリでは従来どおり Host は不要です。
-- 親の `use_mw`、`not_found`、`recover_error` は全体に適用します。`group` と同様、子からは各ルートとそのミドルウェアを引き継ぎます。子で先に `group` を組み、最後に `host` で登録します。ホストの入れ子や、正規化後に同一になるホストの重複は `check()` でエラーになります。
+- 親の `use_mw`、`not_found`、`recover_error` は全体に適用します。`group` と同様、子からは各ルートとそのミドルウェアを引き継ぎます。子に `not_found` または `recover_error` を設定して `group`・`nest`・`host` に渡すと `check()` でエラーになります。子で先に `group` を組み、最後に `host` で登録します。ホストの入れ子や、正規化後に同一になるホストの重複は `check()` でエラーになります。
 - 登録名はポートなしの ASCII ホスト名（国際化ドメインは Punycode）または `[2001:db8::1]` のような角括弧付き IPv6 です。英字の大小と DNS 名末尾のドット1つは区別せず、IPv6 はアドレス値で比較します。ワイルドカードは使えません。リクエストのポートは十進数1〜5桁で 1〜65535 を許可し、ルート選択では無視します。
 - ホスト別ルーティングでは `Host` と `:authority` の両方がない場合、どちらかが重複・不正な場合は 400 です。両方ある場合は正規化した名前とポート（省略の有無を含む）が一致する必要があります。`Forwarded` と `X-Forwarded-Host` は参照しません。ホスト名はクライアントが指定できるため、管理用ルートには別途認証が必要です。
 - HTTP/2 の `:authority` を取得できるアダプターは [WASI の例](examples/wasi/src/main.shiki) のように `req.with_header(":authority", authority)` で渡します。#763 時点の Shiki の `std.web` は HTTP/2 の疑似ヘッダーを公開しないため、通常の `Host` だけを確認できます。`:authority` しかないリクエストはこの入口では 400 になります。
@@ -192,7 +192,7 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 - Content-Type、UTF-8、JSON、DTO の変換失敗は 400 です。ドメイン制約は `michi.validate(result)?` で 422 に変換します。
 - `michi.Internal` の詳細は既定の応答に含めません。ルートルーターの `recover_error` と `not_found` でエラー表示を変更できます。
 - `cors(http.cors_options(origin))` を `bearer_auth(verifier)` より先に登録すると、プリフライトを認証前に処理できます。`logger()` は接続元、メソッド、クエリを除いたパス、ステータス、経過時間を記録します。
-- `await michi.rate_limit(60, 60000)?` は IP ごとの固定時間枠を使います。ポートや転送ヘッダーはキーに含めません。1枠に最大256個の IP を保持し、上限後の新規 IP は 429、接続元のない要求は 500 にします。テストでは `fetch_from(req, Some("127.0.0.1:1234"))` を使えます。
+- `await michi.rate_limit(60, 60000)?` は IP ごとの固定時間枠を使います。ポートや転送ヘッダーはキーに含めません。既定では直近の 256 IP を保持し、`rate_limit_with_capacity(60, 60000, 4096)` で容量を指定できます。IPv6 は角括弧とポートの有無にかかわらず正規化します。容量に達すると最も長く使われていない IP を追い出すため、追い出された IP のカウントはリセットされます。送信元の種類が多い場合は容量を調整してください。接続元のない要求は 500 になります。テストでは `fetch_from(req, Some("127.0.0.1:1234"))` を使えます。
 
 ## 認証とブラウザ向け保護
 
@@ -221,7 +221,7 @@ let app = michi.router().on_with("GET", "/admin", [auth], Dashboard {})
 ```
 
 - `realm` は空でない印字可能な ASCII です。資格情報は標準 Base64 の UTF-8 とし、最初のコロンで区切ります。ユーザー名は空にできません。パスワードにはコロンや日本語を使えます。
-- 欠落、重複、不正形式、`Ok(false)` は 401 と `WWW-Authenticate: Basic realm="Admin", charset="UTF-8"` を返します。検証サービスのエラーは詳細を伏せて 500 にします。
+- 欠落、重複、不正形式、`Ok(false)` は 401 と `WWW-Authenticate: Basic realm="Admin", charset="UTF-8"` を返します。検証サービスが返した `Err` は `recover_error` に渡すため、429 や 503 も返せます。非公開の失敗理由には `Internal` を使い、外部に返すメッセージに資格情報を含めないでください。
 - Base64 では通信内容を秘匿できません。必ず HTTPS で運用し、リバースプロキシとアプリのログから Authorization、ユーザー名、パスワードを除外してください。検証には既存のパスワード検証サービスを利用してください。
 
 ### Cookie 認証の CSRF 保護
@@ -231,7 +231,7 @@ let guard = michi.csrf("https://shop.example")?
 let app = michi.router().on_with("POST", "/checkout", [guard], Checkout {})
 ```
 
-- GET、HEAD、OPTIONS は対象外です。これらのメソッドで状態を変更しないでください。CORS プリフライトは通常どおり処理されます。
+- 通常の GET、HEAD、OPTIONS は対象外です。WebSocket など Upgrade ヘッダー付きの要求は GET でも Origin と Sec-Fetch-Site の検証対象です。Cookie 認証を使う `ws_with` にもこの保護を登録してください。これらのメソッドで状態を変更しないでください。CORS プリフライトは通常どおり処理されます。
 - それ以外はフォーム、JSON、Content-Type なしを含む全リクエストで、単一の Origin が設定した値に完全一致する必要があります。`Sec-Fetch-Site` があれば、単一の `same-origin` だけを許可します。欠落した Origin、`null`、重複、矛盾はハンドラ実行前に 403 になります。
 - リバースプロキシ配下でも、公開側のオリジンを末尾スラッシュや既定ポートなしで指定します。Host、Forwarded、X-Forwarded-Host からの推測は行いません。
 - Origin を送らない非ブラウザクライアントも拒否します。必要なら Cookie を使わない API に別の認証方式を設定してください。CSRF 保護はユーザー認証と組み合わせて使います。
@@ -248,7 +248,7 @@ let app = michi.router().on_with("POST", "/checkout", [guard], Checkout {})
 | Content-Security-Policy | `content_security_policy` | 無効 |
 | Strict-Transport-Security | `strict_transport_security` | 無効 |
 
-各フィールドは `Some(value)` で既定値を変更し、`None` で追加を無効にします。ヘッダー名は大文字小文字を区別せず、ハンドラや内側のミドルウェアが設定済みの値を優先します。`None` でも既存の値は削除しません。ストリームで直接送信するヘッダーは送信側で設定してください。
+各フィールドは `Some(value)` で既定値を変更し、`None` で追加を無効にします。ヘッダー名は大文字小文字を区別せず、ハンドラや内側のミドルウェアが設定済みの値を優先します。`None` でも既存の値は削除しません。静的ファイルとストリーミングプロキシでも送信前に適用します。低水準の `stream` で直接送信する場合は送信側で設定してください。
 
 次は HTTPS で公開するサイトの例です。接続方式は自動判定しないため、HSTS は対象ホストを継続して HTTPS で運用できる場合だけ有効にしてください。
 
@@ -270,9 +270,13 @@ let app = michi.router().use_mw(headers).get_sync("/", Page {})
 | `michi.serve_stream` | `web.listen_stream` または `web.listen_stream_tls` と組み合わせ、接続元、HTTP、WebSocket、SSE、ファイルを同じポートで扱います |
 | `serve_until_signal`、`serve_stream_until_signal` | シグナルを受けて停止する各サーバーのバリエーション |
 
-`ServeConfig` の count、limit、max_connections、max_h2_streams、response_timeout_ms はそのまま `web.ServeOptions` に渡します。上限はホストのポリシーに従います。ストリームサーバー上の通常ルートでは、最初の needs_body が true の層の直前、または全層の before を通過した時点で、最大 body_limit バイト（既定 65536）を読みます。本文を使う層では needs_body を実装してください。
+`ServeConfig` の count、limit、max_connections、max_h2_streams、response_timeout_ms はそのまま `web.ServeOptions` に渡します。上限はホストのポリシーに従います。ストリームサーバー上の通常ルートでは、最初の needs_body が true の層の直前、または全層の before を通過した時点で、最大 body_limit バイト（既定 65536）を読みます。本文を使う層では needs_body を実装してください。この層はバッファ型ハンドラにだけ適用され、既定の 404、405、自動 OPTIONS、WebSocket、ストリームでは前後とも実行しません。これらのルートに必要な認証は本文に依存しない層に置いてください。上限を超えた要求は 413、その他の本文読み取り失敗は 400 として recover_error に渡します。
 
-`ws` はアップグレード前にミドルウェアを実行します。接続が終わると michi がソケットを閉じます。`stream` は before を通過後、応答の送信と終了をハンドラに委ねます。送信後に after は実行されません。[ループバック例](examples/loopback/src/main.shiki)は SSE、認証による拒否、WebSocket、`michi.static.Files` の ETag とパス検査を実通信で確認します。
+`ws` はアップグレード前にミドルウェアを実行します。接続が終わると michi がソケットを閉じます。
+
+静的ファイルの root はファイルポリシーのルートからの相対ディレクトリです。空文字列はそのルートを指し、先頭と末尾のスラッシュは無視します。公開専用のディレクトリだけを指定してください。負の cache_seconds は設定エラーです。
+
+`static.Files` と `proxy.Upstream` は送信前に `StreamOutput.render` を呼び、エラー整形とヘッダー用の after を実行します。Logger の経過時間はヘッダー送信前までです。独自ハンドラで同じ流れを使う場合は `StreamHandler.stream_with` を実装し、送信前に一度だけ `await output.render(ctx, outcome, true)` を呼びます。従来の `StreamHandler.stream` による直接送信では、送信・エラー処理・終了をハンドラが管理します。[ループバック例](examples/loopback/src/main.shiki)は SSE、認証による拒否、WebSocket、`michi.static.Files` の ETag とパス検査を実通信で確認します。
 
 ## Native AOT と WASI 0.2
 
