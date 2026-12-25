@@ -1,0 +1,37 @@
+module security
+
+import std.http
+import std.url
+import host
+import context.{Context, Error, Forbidden}
+import router.{Middleware}
+
+pub struct Csrf {
+  origin: String,
+}
+
+// Pin the public origin at startup. A reverse proxy does not need to
+// preserve Host, and untrusted forwarding headers never affect this check.
+pub fn csrf(origin: String) -> Result[Csrf, String] {
+  let parsed = url.parse(origin)?
+  if (parsed.scheme != "https" && parsed.scheme != "http") || parsed.origin() != origin || host.registration(parsed.host).is_err() {
+    return Err("expected a canonical HTTP(S) origin")
+  }
+  Ok(Csrf { origin })
+}
+
+impl Middleware for Csrf {
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
+    // Check every content type, including absent or ambiguous Content-Type.
+    let req = ctx.req
+    if ["GET", "HEAD", "OPTIONS"].contains(req.method) {
+      return Ok(None)
+    }
+    let origins = req.header_values("origin")
+    let sites = req.header_values("sec-fetch-site")
+    if origins != [self.origin] || (!sites.is_empty() && sites != ["same-origin"]) {
+      return Err(Forbidden("Forbidden"))
+    }
+    Ok(None)
+  }
+}

@@ -224,6 +224,18 @@ let app = michi.router().on_with("GET", "/admin", [auth], Dashboard {})
 - 欠落、重複、不正形式、`Ok(false)` は 401 と `WWW-Authenticate: Basic realm="Admin", charset="UTF-8"` を返します。検証サービスのエラーは詳細を伏せて 500 にします。
 - Base64 では通信内容を秘匿できません。必ず HTTPS で運用し、リバースプロキシとアプリのログから Authorization、ユーザー名、パスワードを除外してください。検証には既存のパスワード検証サービスを利用してください。
 
+### Cookie 認証の CSRF 保護
+
+```shiki
+let guard = michi.csrf("https://shop.example")?
+let app = michi.router().on_with("POST", "/checkout", [guard], Checkout {})
+```
+
+- GET、HEAD、OPTIONS は対象外です。これらのメソッドで状態を変更しないでください。CORS プリフライトは通常どおり処理されます。
+- それ以外はフォーム、JSON、Content-Type なしを含む全リクエストで、単一の Origin が設定した値に完全一致する必要があります。`Sec-Fetch-Site` があれば、単一の `same-origin` だけを許可します。欠落した Origin、`null`、重複、矛盾はハンドラ実行前に 403 になります。
+- リバースプロキシ配下でも、公開側のオリジンを末尾スラッシュや既定ポートなしで指定します。Host、Forwarded、X-Forwarded-Host からの推測は行いません。
+- Origin を送らない非ブラウザクライアントも拒否します。必要なら Cookie を使わない API に別の認証方式を設定してください。CSRF 保護はユーザー認証と組み合わせて使います。
+
 ## サーバーの選択
 
 | 入口 | 用途 |
