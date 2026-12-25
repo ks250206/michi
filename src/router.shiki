@@ -2,7 +2,7 @@ module router
 
 import std.http
 import std.web
-import context.{Context, Locals, Error, Internal, NotFound, default_error}
+import context.{Context, Locals, Error, Internal, MethodNotAllowed, NotFound, default_error}
 import trie
 import table
 
@@ -35,10 +35,12 @@ pub fn timeout(ms: Int, response: http.Response) -> Result[Deadline, String] {
 }
 
 impl Middleware for Deadline {
+  fn label(self: Self) -> String { "Deadline" }
   fn deadline(self: Self) -> Option[Deadline] { Some(self) }
 }
 
 pub trait Middleware {
+  fn label(self: Self) -> String { "custom" }
   fn deadline(self: Self) -> Option[Deadline] { None }
   fn needs_body(self: Self) -> Bool { false }
   async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock, Network, Console } {
@@ -66,6 +68,8 @@ pub enum Action {
 }
 
 struct Route {
+  method: String,
+  path: String,
   action: Action,
   group_layers: Array[dyn Middleware + Send + Sync],
   layers: Array[dyn Middleware + Send + Sync],
@@ -87,7 +91,7 @@ fn register(app: Router, method: String, path: String, action: Action) -> Router
 }
 
 fn register_with(app: Router, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], action: Action) -> Router {
-  let route = Route { action, group_layers: [], layers }
+  let route = Route { method, path, action, group_layers: [], layers }
   Router { routes: app.routes.on(method, path, route), ..app }
 }
 
@@ -117,7 +121,7 @@ impl Router {
     let mut routes = self.routes
     for entry in sub.routes.entries {
       let route = entry.target
-      let target = Route { group_layers: sub.layers.concat(route.group_layers), ..route }
+      let target = Route { path: trie.mount(prefix, entry.path), group_layers: sub.layers.concat(route.group_layers), ..route }
       routes = routes.on(entry.method, trie.mount(prefix, entry.path), target)
     }
     Router { routes, ..self }
@@ -322,5 +326,54 @@ impl Router {
   pub async fn fetch_from(self: Self, req: http.Request, peer: Option[String]) -> http.Response effects { Async, Clock, Network, Console } {
     let plan = await prepare(self, req, peer)
     await finish(self, plan)
+  }
+}
+
+pub struct RouteInfo {
+  pub host: String,
+  pub method: String,
+  pub path: String,
+  pub kind: String,
+  pub middleware: Array[String],
+}
+
+fn describe(app: Router, host: String, route: Route) -> RouteInfo {
+  let kind = match route.action {
+    Call(_) => "async", SyncCall(_) => "sync", Streaming(_) => "stream", Upgrade(_) => "websocket", _ => "internal",
+  }
+  let mut names: Array[String] = []
+  for layer in app.layers.concat(route.group_layers).concat(route.layers) {
+    names = names.push(layer.label())
+  }
+  RouteInfo { host, method: route.method, path: route.path, kind, middleware: names }
+}
+
+impl Router {
+  pub fn routes_info(self: Self) -> Array[RouteInfo] {
+    let mut info: Array[RouteInfo] = []
+    for (host, entries) in self.routes.sites() {
+      for entry in entries { info = info.push(describe(self, host, entry.target)) }
+    }
+    info
+  }
+  pub fn show_routes(self: Self) -> String {
+    let mut lines: Array[String] = []
+    for row in self.routes_info() {
+      lines = lines.push(row.host + " " + row.method + " " + row.path + " " + row.kind + " [" + row.middleware.join(", ") + "]")
+    }
+    lines.join("\n")
+  }
+  pub fn explain(self: Self, req: http.Request) -> String {
+    match self.routes.select(req, None) {
+      table.Found(route, _) => {
+        let prefix = if req.method == "HEAD" && route.method == "GET" { "HEAD via " } else { "" }
+        prefix + route.method + " " + route.path
+      },
+      table.Missing => "404 no matching path",
+      table.Rejected(MethodNotAllowed(allowed)) => "405 allowed " + allowed.join(", "),
+      table.Rejected(Internal(_)) => "500 invalid router",
+      table.Rejected(_) => "400 invalid request",
+      table.Automatic(res, _) => "OPTIONS allowed " + res.header("allow").unwrap_or(""),
+    }
   }
 }

@@ -41,6 +41,14 @@ impl[T] Table[T] {
     }
   }
 
+  pub fn sites(self: Self) -> Array[(String, Array[Entry[T]])] {
+    let mut out = [("*", self.entries)]
+    for name in self.hosts.keys().collect().sorted() {
+      out = out.push((name, self.hosts.get(name).unwrap().1))
+    }
+    out
+  }
+
   pub fn has_hosts(self: Self) -> Bool { self.hosts.len() > 0 }
 
   pub fn host(self: Self, name: String, sub: Self) -> Self {

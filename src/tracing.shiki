@@ -46,6 +46,7 @@ pub fn trace_id(ctx: Context) -> Option[String] {
 }
 
 impl Middleware for RequestId {
+  fn label(self: Self) -> String { "RequestId" }
   async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock } {
     let values = ctx.req.header_values(self.header)
     let key = string_key("michi.request.id")

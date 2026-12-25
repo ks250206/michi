@@ -21,6 +21,7 @@ pub fn csrf(origin: String) -> Result[Csrf, String] {
 }
 
 impl Middleware for Csrf {
+  fn label(self: Self) -> String { "Csrf" }
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
     // Check every content type, including absent or ambiguous Content-Type.
     let req = ctx.req
@@ -77,6 +78,7 @@ pub fn secure_headers_with(opts: SecureHeadersOptions) -> Result[SecureHeaders, 
 }
 
 impl Middleware for SecureHeaders {
+  fn label(self: Self) -> String { "SecureHeaders" }
   async fn after(self: Self, _ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
     let mut reply = res
     for (name, value) in self.fields {

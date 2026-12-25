@@ -73,6 +73,7 @@ impl Shared {
 }
 
 impl Middleware for Shared {
+  fn label(self: Self) -> String { "Shared" }
   fn needs_body(self: Self) -> Bool { true }
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock, Network } {
     let Some(key) = key_for(ctx.req) else {

@@ -12,6 +12,7 @@ pub struct Cors {
 pub fn cors(options: http.CorsOptions) -> Cors { Cors { options } }
 
 impl Middleware for Cors {
+  fn label(self: Self) -> String { "Cors" }
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
     if ctx.req.method == "OPTIONS" && ctx.header("origin").is_some() && ctx.header("access-control-request-method").is_some() {
       match http.empty(204).with_cors_options(self.options) {
@@ -42,6 +43,7 @@ pub struct Bearer {
 pub fn bearer_auth(verifier: dyn Verifier + Send + Sync) -> Bearer { Bearer { verifier } }
 
 impl Middleware for Bearer {
+  fn label(self: Self) -> String { "Bearer" }
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Network, Clock } {
     if let Some(token) = ctx.bearer_token() {
       let verifier = self.verifier
@@ -58,6 +60,7 @@ pub struct Logger {}
 pub fn logger() -> Logger { Logger {} }
 
 impl Middleware for Logger {
+  fn label(self: Self) -> String { "Logger" }
   async fn after(self: Self, ctx: Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async, Console } {
     println(trace_id(ctx).unwrap_or("-") + " " + ctx.remote_addr.unwrap_or("-") + " " + ctx.req.method + " " + http.path_only(ctx.req) + " " + res.status.to_string() + " " + elapsed_ns.to_string() + "ns")
     res
@@ -89,6 +92,7 @@ fn peer_ip(addr: String) -> String {
 }
 
 impl Middleware for RateLimit {
+  fn label(self: Self) -> String { "RateLimit" }
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock } {
     let Some(addr) = ctx.remote_addr else {
       return Err(Internal("missing peer address"))

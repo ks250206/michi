@@ -31,3 +31,13 @@ gzip の既定は 1024 バイト以上のテキスト、JSON、JavaScript、XML�
 `request_id_with("X-Trace-Id", true, generator)` で生成器とヘッダーを設定できます。外部 ID は、信頼するプロキシが上書きする環境でのみ true にします。ASCII 英数字、ピリオド、ハイフン、アンダースコアの 1〜64 文字を 1 件だけ受け入れ、それ以外は生成し直します。
 
 `michi.timeout(500, http.empty(504))?` はバッファ型の非同期 Handler 呼び出しに対するミリ秒の期限です。最短の設定が優先され、同値なら外側を採用します。Task.timeout がタスクをキャンセルし、応答は通常の after を通ります。リソース解放は defer に置き、完了した外部書き込みは個別に扱ってください。同期計算の強制停止、本文受信やミドルウェアの時間制限には使えません。サーバー側の response_timeout_ms は要求全体の独立した上限で、先に切れる場合はカスタム応答を保証できません。送信開始後の二重応答を防ぐため、直接送信する SSE、WebSocket は対象外です。
+
+## 開発用の表示
+
+[ホストとネストの例](../tests/inspect.shiki) で `app.routes_info()` は RouteInfo の配列、`app.show_routes()` は次の形式の文字列を返します。層は実行順です。自作ミドルウェアの label には固定の公開可能な名前を返してください。既定は custom です。
+
+```text
+a.example GET /api/files/*name sync [Logger, Etag, Compression]
+```
+
+`app.explain(req)` は同じ選択ロジックを使い、例えば `HEAD via GET /api/files/*name`、404 のパス不一致、405 の許可メソッドを表示します。ハンドラも認証も実行しません。実際のパラメータ、クエリや本文は表示しません。開発環境で使用してください。

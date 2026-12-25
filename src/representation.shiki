@@ -85,6 +85,7 @@ fn eligible(ctx: Context, res: http.Response) -> Bool {
 }
 
 impl Middleware for Compression {
+  fn label(self: Self) -> String { "Compression" }
   async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
     if !self.enabled || res.body.len() < self.min_bytes || !eligible(ctx, res) {
       return res
@@ -108,6 +109,7 @@ pub struct Etag {}
 pub fn etag() -> Etag { Etag {} }
 
 impl Middleware for Etag {
+  fn label(self: Self) -> String { "Etag" }
   async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
     if res.status != 200 || !["GET", "HEAD"].contains(ctx.req.method) || res.header("content-range").is_some() {
       return res

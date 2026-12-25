@@ -9,3 +9,4 @@ pub import validation.{check_input}
 pub import representation.{gzip, Compression, etag, Etag}
 pub import tracing.{IdGenerator, request_id, request_id_with, trace_id}
 pub import router.{timeout, Deadline}
+pub import router.{RouteInfo}

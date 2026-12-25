@@ -41,6 +41,7 @@ pub fn verified_claims(ctx: Context) -> Result[Option[jwt.Claims], Error] {
 }
 
 impl Middleware for JwtAuth {
+  fn label(self: Self) -> String { "JwtAuth" }
   async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock } {
     let denied = Unauthorized("Unauthorized")
     let token = ctx.bearer_token().ok_or(denied)?
@@ -117,6 +118,7 @@ fn credentials(req: http.Request) -> Option[(String, String)] {
 }
 
 impl Middleware for BasicAuth {
+  fn label(self: Self) -> String { "BasicAuth" }
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Network, Clock } {
     if let Some((username, password)) = credentials(ctx.req) {
       let verifier = self.verifier

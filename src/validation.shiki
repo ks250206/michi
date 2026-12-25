@@ -102,6 +102,7 @@ pub fn check_input(source: Source, rule: dyn Rule + Send + Sync) -> Validator {
 }
 
 impl Middleware for Validator {
+  fn label(self: Self) -> String { "Validator" }
   fn needs_body(self: Self) -> Bool {
     match self.source { JsonBody => true, Form(_) => true, _ => false }
   }
