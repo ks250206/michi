@@ -16,6 +16,14 @@ pub enum Error {
   HttpError(Int, String),
 }
 
+// std.io.read_to_end reports its configured cap separately from read errors.
+pub fn read_error(message: String) -> Error {
+  if message == "read limit exceeded" || (message.starts_with("HTTP stream exceeds ") && message.ends_with(" bytes")) {
+    return PayloadTooLarge("Payload Too Large")
+  }
+  BadRequest("Invalid request body")
+}
+
 pub fn default_error(error: Error) -> http.Response {
   let (status, message) = match error {
     BadRequest(s) => (400, s),

@@ -140,3 +140,9 @@ impl michi.SyncHandler for Posts {
     assert michi.router().get_sync(path, Health {}).check().is_err()
   }
 }
+
+@test async fn method_mismatch_keeps_static_path() effects { Async, Clock, Network, Console } {
+  let app = michi.router().get_sync("/items/new", Health {}).post_sync("/items/:id", Health {})
+  let res = await app.fetch(http.post("/items/new"))
+  assert res.status == 405 && res.header("allow") == Some("GET, HEAD")
+}

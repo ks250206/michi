@@ -87,6 +87,13 @@ impl[T] Table[T] {
     app
   }
 
+  pub fn reject(self: Self, reason: String) -> Self {
+    if self.problem.is_some() {
+      return self
+    }
+    Table { problem: Some(reason), ..self }
+  }
+
   pub fn check(self: Self) -> Result[Unit, String] {
     match self.problem {
       Some(message) => Err(message),

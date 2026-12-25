@@ -19,6 +19,11 @@ pub trait SocketHandler {
 }
 
 pub trait StreamHandler {
+  // Existing raw handlers own the exchange. Managed handlers use output
+  // to process errors and headers before committing a response.
+  async fn stream_with(self: Self, ctx: Context, item: web.StreamIncoming, output: StreamOutput) -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
+    await self.stream(ctx, item)
+  }
   async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem }
 }
 
@@ -42,6 +47,8 @@ impl Middleware for Deadline {
 pub trait Middleware {
   fn label(self: Self) -> String { "custom" }
   fn deadline(self: Self) -> Option[Deadline] { None }
+  fn needs_response_body(self: Self) -> Bool { false }
+  fn finish_body(self: Self, _ctx: Context, res: http.Response) -> http.Response { res }
   fn needs_body(self: Self) -> Bool { false }
   async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock, Network, Console } {
     Ok(ctx.locals)
@@ -95,6 +102,18 @@ fn register_with(app: Router, method: String, path: String, layers: Array[dyn Mi
   Router { routes: app.routes.on(method, path, route), ..app }
 }
 
+fn unsupported_child(sub: Router) -> Bool {
+  if sub.errors.is_some() {
+    return true
+  }
+  match sub.missing { Failure(_) => false, _ => true }
+}
+
+fn reject_child(app: Router) -> Router {
+  let routes = app.routes.reject("not_found and recover_error must be registered on the root router")
+  Router { routes, ..app }
+}
+
 impl Router {
   pub fn check(self: Self) -> Result[Unit, String] { self.routes.check() }
   pub fn use_mw(self: Self, layer: dyn Middleware + Send + Sync) -> Self {
@@ -107,6 +126,9 @@ impl Router {
     Router { errors: Some(handler), ..self }
   }
   pub fn host(self: Self, name: String, sub: Router) -> Self {
+    if unsupported_child(sub) {
+      return reject_child(self)
+    }
     // Bind the same middleware stack as group(), preserving the exact paths.
     let mut routes = sub.routes
     if !sub.layers.is_empty() {
@@ -115,6 +137,9 @@ impl Router {
     Router { routes: self.routes.host(name, routes), ..self }
   }
   pub fn group(self: Self, prefix: String, sub: Router) -> Self {
+    if unsupported_child(sub) {
+      return reject_child(self)
+    }
     if sub.routes.has_hosts() || sub.routes.problem.is_some() {
       return Router { routes: self.routes.group(prefix, sub.routes), ..self }
     }
@@ -240,22 +265,22 @@ pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, 
     return plan
   }
   if plan.entered == 0 {
+    // A non-buffered action cannot supply a body. Remove both halves of
+    // each body-only layer, leaving the remaining order intact.
+    let buffered = match plan.action { Call(_) => true, SyncCall(_) => true, _ => false }
+    if !buffered {
+      let mut active: Array[dyn Middleware + Send + Sync] = []
+      for layer in plan.layers {
+        if !layer.needs_body() { active = active.push(layer) }
+      }
+      plan.layers = active
+    }
     plan.start = (await Clock.monotonic_nanos()).unwrap_or(0)
   }
   while plan.entered < plan.layers.len() {
     let layer = plan.layers[plan.entered]
     if !ready && layer.needs_body() {
-      match plan.action {
-        Call(_) => {
-          return plan
-        },
-        SyncCall(_) => {
-          return plan
-        },
-        _ => {
-          return Plan { action: Failure(Internal("body unavailable")), ..plan }
-        },
-      }
+      return plan
     }
     match await layer.prepare_locals(plan.ctx) {
       Ok(locals) => { plan.ctx = Context { locals, ..plan.ctx } },
@@ -302,21 +327,56 @@ pub async fn finish(app: Router, plan: Plan) -> http.Response effects { Async, C
     Upgrade(_) => Ok(http.empty(426)),
     Streaming(_) => Ok(http.empty(501)),
   }
-  let mut res = match outcome {
-    Ok(response) => response,
-    Err(error) => match app.errors {
-      Some(custom) => custom.render(ctx, error),
-      None => default_error(error),
-    },
+  await output(app, plan, 0).render(ctx, outcome, false)
+}
+
+pub struct StreamOutput {
+  pub body_limit: Int = 65536,
+  layers: Array[dyn Middleware + Send + Sync] = [],
+  entered: Int = 0,
+  start: Int = 0,
+  errors: Option[dyn ErrorHandler + Send + Sync] = None,
+}
+
+pub fn direct_output() -> StreamOutput { StreamOutput { .. } }
+
+pub fn output(app: Router, plan: Plan, limit: Int) -> StreamOutput {
+  StreamOutput { body_limit: limit, layers: plan.layers, entered: plan.entered, start: plan.start, errors: app.errors }
+}
+
+impl StreamOutput {
+  pub async fn render(self: Self, ctx: Context, outcome: Result[http.Response, Error], streaming: Bool) -> http.Response effects { Async, Clock, Network, Console } {
+    let mut res = match outcome {
+      Ok(response) => response,
+      Err(error) => match self.errors {
+        Some(custom) => custom.render(ctx, error),
+        None => default_error(error),
+      },
+    }
+    // A conditional response is only final after the outermost body
+    // transformation. Header-only middleware outside it sees the final status.
+    let mut outer = 0
+    while outer < self.entered && !self.layers[outer].needs_response_body() {
+      outer += 1
+    }
+    let mut i = self.entered
+    while i > 0 {
+      i -= 1
+      let layer = self.layers[i]
+      if streaming && layer.needs_response_body() { continue }
+      let now = (await Clock.monotonic_nanos()).unwrap_or(self.start)
+      res = await layer.after(ctx, res, now - self.start)
+      if i == outer {
+        let mut j = self.entered
+        while j > i {
+          j -= 1
+          let transform = self.layers[j]
+          if transform.needs_response_body() { res = transform.finish_body(ctx, res) }
+        }
+      }
+    }
+    if ctx.req.method == "HEAD" { http.Response { body: [], ..res } } else { res }
   }
-  let mut i = plan.entered
-  while i > 0 {
-    i -= 1
-    let layer = plan.layers[i]
-    let now = (await Clock.monotonic_nanos()).unwrap_or(plan.start)
-    res = await layer.after(ctx, res, now - plan.start)
-  }
-  if ctx.req.method == "HEAD" { http.Response { body: [], ..res } } else { res }
 }
 
 impl Router {

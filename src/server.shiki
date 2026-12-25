@@ -3,7 +3,7 @@ module server
 import std.http
 import context
 import std.web
-import router.{Router, Plan, prepare_head, resume, finish, Upgrade, Streaming, Call, SyncCall, Reply}
+import router.{Router, Plan, prepare_head, resume, finish, Upgrade, Streaming, Call, SyncCall, Reply, Failure, output}
 
 pub import transport.{ServeConfig, events}
 import transport.{request}
@@ -21,7 +21,7 @@ pub async fn serve(server: HttpServer, app: Router, config: ServeConfig) -> Resu
 async fn buffered(app: Router, plan: Plan, item: web.StreamIncoming, limit: Int) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
   let completed = match await web.read_request(item, limit) {
     Ok(req) => await resume(Plan { ctx: context.Context { req: req, ..plan.ctx }, ..plan }, true),
-    Err(_) => Plan { action: Reply(http.empty(413)), ..plan },
+    Err(message) => Plan { action: Failure(context.read_error(message)), ..plan },
   }
   let res = await finish(app, completed)
   await web.respond_whole(item, res)
@@ -51,7 +51,7 @@ pub async fn incoming(app: Router, item: web.StreamIncoming, limit: Int) -> Resu
       }
     },
     Streaming(handler) => {
-      return await handler.stream(plan.ctx, item)
+      return await handler.stream_with(plan.ctx, item, output(app, plan, limit))
     },
     Call(_) => {
       return await buffered(app, plan, item, limit)

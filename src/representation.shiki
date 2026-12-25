@@ -85,6 +85,7 @@ fn eligible(ctx: Context, res: http.Response) -> Bool {
 }
 
 impl Middleware for Compression {
+  fn needs_response_body(self: Self) -> Bool { true }
   fn label(self: Self) -> String { "Compression" }
   async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
     if !self.enabled || res.body.len() < self.min_bytes || !eligible(ctx, res) {
@@ -109,6 +110,7 @@ pub struct Etag {}
 pub fn etag() -> Etag { Etag {} }
 
 impl Middleware for Etag {
+  fn needs_response_body(self: Self) -> Bool { true }
   fn label(self: Self) -> String { "Etag" }
   async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
     if res.status != 200 || !["GET", "HEAD"].contains(ctx.req.method) || res.header("content-range").is_some() {
@@ -121,8 +123,18 @@ impl Middleware for Etag {
       }
       reply = res.with_header("etag", "\"" + digest + "\"")
     }
+    reply
+  }
+
+  fn finish_body(self: Self, ctx: Context, reply: http.Response) -> http.Response {
+    if reply.status != 200 || !["GET", "HEAD"].contains(ctx.req.method) || reply.header("content-range").is_some() {
+      return reply
+    }
+    let Some(tag) = reply.header("etag") else {
+      return reply
+    }
     let condition = ctx.req.header_values("if-none-match").join(",")
-    if cache.etag_matches(condition, reply.header("etag").unwrap()) {
+    if cache.etag_matches(condition, tag) {
       let meta = without(reply, ["content-length", "transfer-encoding"])
       return http.Response { status: 304, body: [], ..meta }
     }

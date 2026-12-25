@@ -1,4 +1,5 @@
 import michi
+import michi.context
 import std.http
 import std.bytes
 
@@ -92,4 +93,28 @@ impl michi.Handler for Missing {
   let req = http.get("/private").with_header("authorization", "Bearer test")
   assert (await app.fetch(req)).status == 410
   assert (await app.fetch(req.with_header("authorization", "Bearer second"))).status == 401
+}
+
+@test async fn rate_limit_eviction_and_ipv6() effects { Async, Clock, Network, Console } {
+  assert (await michi.rate_limit_with_capacity(1, 60000, 0)).is_err()
+  let limiter = (await michi.rate_limit_with_capacity(1, 60000, 2)).unwrap()
+  let app = michi.router().use_mw(limiter)
+  let req = http.get("/")
+  for (addr, expected) in [("2001:db8::1", 404), ("2001:db8::2", 404), ("[2001:db8::1]:80", 429), ("::1", 404), ("2001:db8::1", 429), ("2001:db8::2", 404), ("[::1]:99", 404), ("::1", 429)] {
+    assert (await app.fetch_from(req, Some(addr))).status == expected
+  }
+}
+
+@test fn root_error_hooks_only() {
+  for sub in [michi.router().recover_error(Custom {}), michi.router().not_found(Missing {})] {
+    assert michi.router().group("/api", sub).check().is_err()
+    assert michi.router().host("api.example", sub).check().is_err()
+  }
+}
+
+@test fn distinguish_read_errors() {
+  for (message, status) in [("read limit exceeded", 413), ("HTTP stream exceeds 8 bytes", 413), ("HTTP stream interrupted", 400), ("invalid chunk", 400)] {
+    let response = michi.default_error(context.read_error(message))
+    assert response.status == status
+  }
 }

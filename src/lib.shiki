@@ -1,7 +1,7 @@
 pub import context.{Context, Locals, LocalKey, local_key, string_key, int_key, bool_key, set_local, get_local, Error, BadRequest, Unauthorized, Forbidden, NotFound, MethodNotAllowed, PayloadTooLarge, UnprocessableEntity, Internal, HttpError, default_error, validate, json, json_body, with_json}
-pub import router.{Router, router, Handler, SyncHandler, Middleware, ErrorHandler, SocketHandler, StreamHandler}
+pub import router.{Router, router, Handler, SyncHandler, Middleware, ErrorHandler, SocketHandler, StreamHandler, StreamOutput}
 pub import server.{ServeConfig, serve, serve_until_signal, serve_stream, serve_stream_until_signal, incoming, events}
-pub import middleware.{cors, logger, bearer_auth, Verifier, rate_limit}
+pub import middleware.{cors, logger, bearer_auth, Verifier, rate_limit, rate_limit_with_capacity}
 pub import auth.{JwtKey, Hs256Key, Ed25519Key, Rs256Key, Es256Key, JwtOptions, JwtAuth, jwt_auth, verified_claims, BasicVerifier, BasicAuth, basic_auth}
 pub import security.{Csrf, csrf, SecureHeadersOptions, SecureHeaders, secure_headers, secure_headers_with}
 pub import context.{InvalidInput}

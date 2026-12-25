@@ -3,8 +3,8 @@ module proxy
 import std.http
 import std.web
 import std.url
-import context.{Context, Error, BadRequest}
-import router.{Handler, StreamHandler}
+import context.{Context, Error, BadRequest, HttpError, read_error}
+import router.{Handler, StreamHandler, StreamOutput, direct_output}
 import host
 import trie
 
@@ -13,6 +13,7 @@ pub struct Upstream {
   strip: String,
   prefix: String,
   timeout_ms: Int,
+  response_limit: Int,
 }
 
 fn valid_path(path: String) -> Bool {
@@ -41,7 +42,7 @@ pub fn upstream(address: String, strip: String, prefix: String, timeout_ms: Int)
       return Err("invalid path prefix")
     }
   }
-  Ok(Upstream { address, strip, prefix, timeout_ms })
+  Ok(Upstream { address, strip, prefix, timeout_ms, response_limit: 8388608 })
 }
 
 fn clean(headers: Array[(String, String)], request: Bool) -> Array[(String, String)] {
@@ -60,6 +61,13 @@ fn clean(headers: Array[(String, String)], request: Bool) -> Array[(String, Stri
 }
 
 impl Upstream {
+  pub fn with_stream_limit(self: Self, bytes: Int) -> Result[Self, String] {
+    if bytes < 1 {
+      return Err("expected positive response limit")
+    }
+    Ok(Upstream { response_limit: bytes, ..self })
+  }
+
   pub fn rewrite(self: Self, req: http.Request) -> Result[http.Request, Error] {
     let raw = http.path_only(req)
     if req.method == "CONNECT" || !valid_path(raw) || req.path.contains("#") || !(raw == self.strip || raw.starts_with(self.strip + "/")) {
@@ -82,51 +90,78 @@ impl Handler for Upstream {
   }
 }
 
-impl StreamHandler for Upstream {
-  async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, Clock } {
-    let Ok(base) = self.rewrite(ctx.req) else {
-      return await web.respond_whole(item, http.empty(400))
+async fn reject(output: StreamOutput, ctx: Context, item: web.StreamIncoming, error: Error) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
+  let res = await output.render(ctx, Err(error), false)
+  await web.respond_whole(item, res)
+}
+
+async fn pump(reader: TcpStream, writer: TcpStream, limit: Int) -> Result[Unit, String] effects { Async, Network } {
+  let mut remaining = limit
+  loop {
+    let Some(chunk) = await Io.read(reader, 16384)? else { break }
+    if chunk.len() > remaining {
+      return Err("proxy response too large")
     }
-    let Ok(full) = await web.read_request(item, 65536) else {
-      return await web.respond_whole(item, http.empty(413))
+    remaining -= chunk.len()
+    await Io.write(writer, chunk)?
+  }
+  await Io.close(writer)
+}
+
+impl StreamHandler for Upstream {
+  async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
+    await self.stream_with(ctx, item, direct_output())
+  }
+
+  async fn stream_with(self: Self, ctx: Context, item: web.StreamIncoming, output: StreamOutput) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
+    let base = match self.rewrite(ctx.req) {
+      Ok(req) => req,
+      Err(error) => {
+        return await reject(output, ctx, item, error)
+      },
+    }
+    let full = match await web.read_request(item, output.body_limit) {
+      Ok(req) => req,
+      Err(message) => {
+        return await reject(output, ctx, item, read_error(message))
+      },
     }
     let req = http.Request { body: full.body, ..base }
-    let opts = web.StreamOptions { idle_ms: self.timeout_ms, .. }
+    let opts = web.stream_options()
+    let start = await Clock.monotonic_nanos()?
     let res = match await Task.timeout(self.timeout_ms, web.request_stream(self.address, req, opts)) {
       Ok(Ok(reply)) => reply,
       Ok(Err(_)) => {
-        return await web.respond_whole(item, http.empty(502))
+        return await reject(output, ctx, item, HttpError(502, "Bad Gateway"))
       },
       Err(_) => {
-        return await web.respond_whole(item, http.empty(504))
+        return await reject(output, ctx, item, HttpError(504, "Gateway Timeout"))
       },
     }
     defer {
       let _ = await Io.close(res.body)
     }
-    // A per-request disconnect must not terminate the server worker group.
-    let Ok(writer) = await web.respond_stream(item, res.status, clean(res.headers, false), opts) else {
-      return Ok(())
-    }
-    loop {
-      match await Io.read(res.body, 16384) {
-        Ok(Some(chunk)) => {
-          if (await Io.write(writer, chunk)).is_err() {
-            let _ = await web.abort_stream(writer)
-            return Ok(())
-          }
-        },
-        Ok(None) => { break },
-        Err(_) => {
-          let _ = await web.abort_stream(writer)
-          return Ok(())
-        },
+    if let Some(length) = res.header("content-length") {
+      if length.to_int().unwrap_or(0) > self.response_limit && req.method != "HEAD" {
+        return await reject(output, ctx, item, HttpError(502, "Bad Gateway"))
       }
     }
-    // A failed close drops the transport but does not mark the exchange
-    // as explicitly ended. Always acknowledge the abort to serve_stream.
-    if (await Io.close(writer)).is_err() {
+    let head = http.Response { status: res.status, headers: clean(res.headers, false), body: [] }
+    let reply = await output.render(ctx, Ok(head), true)
+    if reply.status != res.status || !reply.body.is_empty() || req.method == "HEAD" || [204, 304].contains(res.status) {
+      return await web.respond_whole(item, reply)
+    }
+    let Ok(writer) = await web.respond_stream(item, reply.status, reply.headers, opts) else {
+      return Ok(())
+    }
+    // Idempotent after a successful close. Also runs on cancellation or a
+    // failed write, when the client must not see a complete message.
+    defer {
       let _ = await web.abort_stream(writer)
+    }
+    let elapsed = (await Clock.monotonic_nanos()? - start) / 1000000
+    if elapsed < self.timeout_ms {
+      let _ = await Task.timeout(self.timeout_ms - elapsed, pump(res.body, writer, self.response_limit))
     }
     Ok(())
   }

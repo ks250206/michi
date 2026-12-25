@@ -5,8 +5,8 @@ import std.http
 import std.url
 import std.hash
 import std.cache
-import context.{Context}
-import router.{StreamHandler}
+import context.{Context, Error, BadRequest, NotFound, PayloadTooLarge, Internal}
+import router.{StreamHandler, StreamOutput}
 
 pub struct Files {
   pub root: String,
@@ -17,7 +17,17 @@ pub struct Files {
 // Mount at /prefix/*path. Re-encode the decoded segments so std.web does
 // exactly one decode and applies its own filename rules under the FS policy.
 pub async fn file(files: Files, ctx: Context) -> Result[http.Response, String] effects { Async, FileSystem } {
-  let mut target = "/" + files.root
+  if files.cache_seconds < 0 || files.max_bytes < 1 || files.max_bytes > 1048576 {
+    return Err("invalid static file configuration")
+  }
+  let mut target = ""
+  for dir in files.root.split("/") {
+    if dir.is_empty() { continue }
+    if dir == "." || dir == ".." || dir.contains("\\") || dir.contains(":") {
+      return Err("invalid static root")
+    }
+    target = target + "/" + url.encode(dir)?
+  }
   let path = ctx.param("path").unwrap_or("")
   for part in path.split("/") {
     if part.is_empty() || part == "." || part == ".." || part.contains("\\") || part.contains(":") {
@@ -41,6 +51,21 @@ pub async fn file(files: Files, ctx: Context) -> Result[http.Response, String] e
 }
 
 impl StreamHandler for Files {
+  async fn stream_with(self: Self, ctx: Context, item: web.StreamIncoming, output: StreamOutput) -> Result[Unit, String] effects { Async, Network, FileSystem, Clock, Console } {
+    let outcome: Result[http.Response, Error] = match await file(self, ctx) {
+      Err(message) => Err(Internal(message)),
+      Ok(res) => match res.status {
+        400 => Err(BadRequest("Invalid file path")),
+        404 => Err(NotFound("Not Found")),
+        413 => Err(PayloadTooLarge("Payload Too Large")),
+        _ => Ok(res),
+      },
+    }
+    // Files already selected the representation, including HEAD and 304.
+    let reply = await output.render(ctx, outcome, true)
+    await web.respond_whole(item, reply)
+  }
+
   async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, FileSystem } {
     let res = await file(self, ctx)?
     await web.respond_whole(item, res)
