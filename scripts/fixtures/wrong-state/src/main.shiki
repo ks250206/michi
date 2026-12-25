@@ -1,0 +1,16 @@
+import michi.table
+import std.http
+
+struct Config { name: String }
+struct Other { name: String }
+
+async fn wrong(_route: Int, ctx: table.StateContext[Other]) -> Result[http.Response, table.Error] effects { Async } {
+  ctx.request.text(http.StatusOk, ctx.state.name)
+}
+
+async fn main() effects { Async } {
+  let child = table.routes[Int]().on("GET", "/", 1)
+  let routes = table.routes[Int]().group("/v1", child)
+  let app = table.with_state(routes, Config { name: "test" })
+  let _ = await table.fetch_with_state(app, http.get("/v1"), None, wrong)
+}

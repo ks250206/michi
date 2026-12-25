@@ -78,6 +78,8 @@ let app = michi.router()
 
 ### 3.1 `Context` の構成
 
+アプリ全体の状態が必要な場合は [`table.StateContext[S]`](README.md#アプリの設定やサービスを型付きで渡す) を使う。`state` にアプリ固有の型 `S`、`request` に以下のリクエスト単位の `Context` を持たせる。
+
 ```shiki
 pub struct Context {
   pub req: http.Request,

@@ -98,6 +98,38 @@ app.check()?
 - ホスト別ルーティングでは `Host` と `:authority` の両方がない場合、どちらかが重複・不正な場合は 400 です。両方ある場合は正規化した名前とポート（省略の有無を含む）が一致する必要があります。`Forwarded` と `X-Forwarded-Host` は参照しません。ホスト名はクライアントが指定できるため、管理用ルートには別途認証が必要です。
 - HTTP/2 の `:authority` を取得できるアダプターは [WASI の例](examples/wasi/src/main.shiki) のように `req.with_header(":authority", authority)` で渡します。#763 時点の Shiki の `std.web` は HTTP/2 の疑似ヘッダーを公開しないため、通常の `Host` だけを確認できます。`:authority` しかないリクエストはこの入口では 400 になります。
 
+## アプリの設定やサービスを型付きで渡す
+
+`michi.table` では、ルートを組み立てた後で `table.with_state(routes, config)` を呼びます。設定の型が `Config`、ルートの型が `Page` なら、戻り値は `table.App[Config, Page]` です。グループやホストの中でも同じ設定が使えます。
+
+```shiki
+import michi.table
+import std.http
+
+struct Config { greeting: String }
+enum Page { Hello }
+
+async fn dispatch(_page: Page, ctx: table.StateContext[Config]) -> Result[http.Response, table.Error] effects { Async } {
+  let name = ctx.request.param("name")?
+  ctx.request.text(http.StatusOk, ctx.state.greeting + ", " + name)
+}
+
+@test async fn greeting() effects { Async } {
+  let hello = table.routes[Page]().on("GET", "/:name", Hello)
+  let routes = table.routes[Page]().group("/hello", hello)
+  let app = table.with_state(routes, Config { greeting: "Hello" })
+  assert app.check().is_ok()
+  let res = await table.fetch_with_state(app, http.get("/hello/michi"), None, dispatch)
+  assert res.status == 200
+}
+```
+
+- `ctx.state` はアプリに渡した設定や依存サービスです。`with_state` は並行処理のために `Send + Sync` を要求します。更新を共有するカウンターには `Mutex[Int]` などを使います。[並行リクエストのテスト](tests/state.shiki)も参照してください。
+- `ctx.request` はリクエストごとに作る従来の `Context` です。パス引数や接続元はここから取得します。認証済みユーザーなどリクエスト固有の情報を共有状態に保存しないでください。
+- 同じアプリを使い回す間は設定を共有できます。[Native の例](examples/native/src/main.shiki)ではサーバー起動時にアプリを作ります。[WASI の例](examples/wasi/src/main.shiki)では `handle` を呼ぶたびに作るため、呼び出し間で状態の保持は保証されません。
+- 状態が不要な場合、既存の `michi.router()`、`michi.Context`、`table.fetch` に変更は必要ありません。移行する場合は `table.fetch` を `table.fetch_with_state` に、ハンドラの引数を `table.Context` から `table.StateContext[Config]` に変更し、以前の `ctx.param(...)` などは `ctx.request.param(...)` と書きます。ハンドラが異なる状態型を要求すると `shiki check` でエラーになります。
+- ストリームを直接扱う場合、`app.select(req, peer)` はハンドラを呼ぶときに `Ok((target, ctx))` を返します。自動 OPTIONS や 404 など、送信できる応答が確定した場合は `Err(reply)` を返します。
+
 ## 入力とエラー
 
 `Context` は `req`、`params`、`remote_addr` と、`param_int`、`query_param`、`header`、`cookie`、`bearer_token`、`text_body`、`form` を提供します。応答には `ctx.text`、`ctx.html`、`ctx.redirect`、`ctx.empty`、`michi.json` を使えます。
@@ -126,9 +158,9 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 
 #763 のコンパイラでは、コルーチン内の非同期トレイトオブジェクト呼び出しが `SHK-B001` になります。コンパイルするアプリは `michi.table` を直接 import し、ルートにアプリの enum を割り当て、名前付きの非同期関数に渡してください。インタプリタ向けの `michi.router()` も同じテーブルと Context を使用しています。トレイト版の組み込みミドルウェアはこの入口では使えないため、必要な認証などは dispatch 内で実行します。
 
-- [WASI の例](examples/wasi/src/main.shiki)は `table.fetch` で HTTP を処理します。Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
+- [WASI の例](examples/wasi/src/main.shiki)は `table.fetch_with_state` で HTTP を処理します。Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
   - `std.regex` のプロバイダーを含むモジュールは線形メモリを2つ使います。既定のプールでは1つまでのため、スクリプトでは Wasmtime に `-O pooling-allocator=n`、Spin に `--disable-pooling` を指定しています。
-- [Native の例](examples/native/src/main.shiki)は `table.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
+- [Native の例](examples/native/src/main.shiki)は `app.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
 
 ```sh
 examples/wasi/smoke.sh wasmtime

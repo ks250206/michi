@@ -145,18 +145,64 @@ impl[T] Table[T] {
     }
     Rejected(MethodNotAllowed(sorted))
   }
+
+  // Resolve the cases that need no user dispatch for both fetch APIs.
+  fn resolve(self: Self, req: http.Request, peer: Option[String]) -> Result[(T, Context), http.Response] {
+    match self.select(req, peer) {
+      Found(target, ctx) => Ok((target, ctx)),
+      Rejected(error) => Err(complete(req, Err(error))),
+      Automatic(reply, _) => Err(reply),
+      Missing => Err(complete(req, Err(NotFound("Not Found")))),
+    }
+  }
+}
+
+fn complete(req: http.Request, result: Result[http.Response, Error]) -> http.Response {
+  let res = match result {
+    Ok(reply) => reply,
+    Err(error) => default_error(error),
+  }
+  if req.method == "HEAD" { http.Response { body: [], ..res } } else { res }
 }
 
 // Pass a named callback directly to keep dispatch static on compiled targets.
 pub async fn fetch[T](app: Table[T], req: http.Request, peer: Option[String], handle: async fn(T, Context) -> Result[http.Response, Error] effects { Async | e }) -> http.Response effects { Async | e } {
-  let res = match app.select(req, peer) {
-    Found(target, ctx) => match await handle(target, ctx) {
-      Ok(reply) => reply,
-      Err(error) => default_error(error),
-    },
-    Rejected(error) => default_error(error),
-    Automatic(reply, _) => reply,
-    Missing => default_error(NotFound("Not Found")),
+  match app.resolve(req, peer) {
+    Ok((target, ctx)) => complete(req, await handle(target, ctx)),
+    Err(reply) => reply,
   }
-  if req.method == "HEAD" { http.Response { body: [], ..res } } else { res }
+}
+
+// Configuration belongs to the application. The request (including its
+// path captures and peer) is constructed afresh by the route table.
+pub struct StateContext[S] {
+  pub state: S,
+  pub request: Context,
+}
+
+pub struct App[S, T] {
+  routes: Table[T],
+  state: S,
+}
+
+// Bind once, after groups and hosts have been assembled.
+pub fn with_state[S: Send + Sync, T](routes: Table[T], state: S) -> App[S, T] {
+  App { routes, state }
+}
+
+impl[S, T] App[S, T] {
+  pub fn check(self: Self) -> Result[Unit, String] { self.routes.check() }
+
+  // The error branch is a complete HTTP response, including automatic OPTIONS.
+  pub fn select(self: Self, req: http.Request, peer: Option[String]) -> Result[(T, StateContext[S]), http.Response] {
+    let (target, request) = self.routes.resolve(req, peer)?
+    Ok((target, StateContext { state: self.state, request }))
+  }
+}
+
+pub async fn fetch_with_state[S, T](app: App[S, T], req: http.Request, peer: Option[String], handle: async fn(T, StateContext[S]) -> Result[http.Response, Error] effects { Async | e }) -> http.Response effects { Async | e } {
+  match app.select(req, peer) {
+    Ok((target, ctx)) => complete(req, await handle(target, ctx)),
+    Err(reply) => reply,
+  }
 }
