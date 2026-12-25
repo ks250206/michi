@@ -53,12 +53,28 @@ impl michi.Handler for Hello {
 Shiki では非同期関数型をフィールドに保存できません。各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
 
 - `get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`any` と各 `*_sync`、任意のメソッド用の `on` を提供します。
-- セグメントごとに静的パス、`:name`、末尾の `*path` の順に探索し、パス確定後にメソッドを選びます。末尾のスラッシュは区別します。パスを分割してから一度だけデコードし、不正なエスケープと区切り文字の混入は 400 で拒否します。
+- セグメントごとに静的パス、正規表現付きの `:name{式}`、通常の `:name`、末尾の `*path` の順に探索し、パス確定後にメソッドを選びます。末尾のスラッシュは区別します。パスを分割してから一度だけデコードし、不正なエスケープと区切り文字の混入は 400 で拒否します。
 - 末尾の `:id?` は省略できます。`/posts/:id?` は `/posts` と `/posts/42` に一致し、`/posts/` には一致しません。`ctx.param_opt("id")` は省略時に `None`、指定時に `Some("42")` を返します。`ctx.param("id")` は省略時に従来どおりエラーになります。
 - 省略可能なルートは両方のパスを登録するため、同じメソッドの `/posts` や `/posts/:slug` と併用すると登録順にかかわらず重複エラーになります。`/posts/new` は併用でき、静的パスが優先されます。
 - 同じメソッドで `/:id` と `/:name` を重ねるなどの登録エラーは `app.check()` で取得できます。サーバーは受付前に検査します。無効なルーターの `fetch` は 500 を返します。
 - 未登録パスは 404、メソッドが合わない場合はソート済みの Allow ヘッダー付き 405 です。GET から HEAD を補い、HEAD の本文を除きます。未登録の OPTIONS には Allow 付き 204 を返します。
 - `group(prefix, sub)` と `nest` は子の `/` を prefix 自身に割り当てます。`use_mw` はそのルーター全体に適用されます。before は外から内、after は内から外へ進みます。途中で応答やエラーを返すと、その手前まで通過した層の after が実行されます。
+
+### 正規表現でパラメータを絞り込む
+
+`:名前{正規表現}` を使うと、1セグメント全体が式に一致したときだけルートが選ばれます。`michi.router()` と `michi.table` の両方で使えます。
+
+| パターン | 一致する例 | 一致しない例 |
+|---|---|---|
+| `/posts/:id{[0-9]+}` | `/posts/42`、`/posts/%34%32` | `/posts/42a` |
+| `/photos/:file{.+[.](jpg\|png)}` | `/photos/雪.png` | `/photos/dir/a.jpg` |
+| `/archive/:year{[0-9]{4}}?` | `/archive`、`/archive/2026` | `/archive/`、`/archive/26` |
+
+- 値は `ctx.param("id")` で取得します。正規表現内の括弧は追加パラメータを作りません。省略指定の `?` は末尾の閉じ波括弧の後に書きます。
+- リクエストはクエリを除き、`/` で分割し、各部分を一度だけパーセントデコードしてから照合します。空のセグメントには一致しません。式の中にパス区切りの `/` は書けません。エンコードされた区切り文字（`%2F`、`%5C`）は 400 です。複数セグメントをまとめる場合は末尾の `*path` を使います。
+- 同じ位置の異なる式は、その位置に初めて登録された順に試します。同じ式は名前やメソッドが違っても同じ枝を共有します。続くパスが一致しなければ次の候補を試します。パスが確定した後でメソッドが合わない場合は、別の枝へ移らず通常の 405 処理に進みます。
+- 式は Shiki の `std.regex` に従い、全体一致用の `\A(?:…)\z` を含めて UTF-8 で 1,024 バイトまで、各ノードで異なる式を16個まで登録できます。空の式、構文エラー、登録上限超過は `check()` で確認できます。
+- 1リクエストの照合は正規表現128回まで、照合対象の合計は65,536バイトまでです。同じ値を複数の式で試す場合は毎回加算します。超過時は 400 を返し、制約の緩いルートには進みません。静的パスで確定する場合、同じ位置の正規表現は実行しません。
 
 ## 入力とエラー
 
@@ -89,6 +105,7 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 #763 のコンパイラでは、コルーチン内の非同期トレイトオブジェクト呼び出しが `SHK-B001` になります。コンパイルするアプリは `michi.table` を直接 import し、ルートにアプリの enum を割り当て、名前付きの非同期関数に渡してください。インタプリタ向けの `michi.router()` も同じテーブルと Context を使用しています。トレイト版の組み込みミドルウェアはこの入口では使えないため、必要な認証などは dispatch 内で実行します。
 
 - [WASI の例](examples/wasi/src/main.shiki)は `table.fetch` で HTTP を処理します。Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
+  - `std.regex` のプロバイダーを含むモジュールは線形メモリを2つ使います。既定のプールでは1つまでのため、スクリプトでは Wasmtime に `-O pooling-allocator=n`、Spin に `--disable-pooling` を指定しています。
 - [Native の例](examples/native/src/main.shiki)は `table.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
 
 ```sh
@@ -105,6 +122,11 @@ export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
   cd ../shiki-lang
   cargo build --locked -p shiki-cli --features stage1-builder --bin stage1
   target/debug/stage1 "$SHIKI_STAGE2_BIN"
+  # WASI 用の std.regex プロバイダー
+  rustup target add wasm32-wasip1
+  cargo build --release --locked -p shiki-providers --target wasm32-wasip1
+  # Native 用のプロバイダー
+  cargo build --release --locked -p shiki-providers
   cargo build --release --locked -p shiki-host-providers --no-default-features --features tasks,http,http2,websocket,https,db,sql
 )
 ```

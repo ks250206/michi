@@ -67,8 +67,14 @@ impl[T] Table[T] {
         return Rejected(BadRequest(message))
       },
     }
-    let Some(methods) = trie.lookup(self.tree, parts) else {
-      return Missing
+    let methods = match trie.try_lookup(self.tree, parts) {
+      Ok(Some(found)) => found,
+      Ok(None) => {
+        return Missing
+      },
+      Err(message) => {
+        return Rejected(BadRequest(message))
+      },
     }
     let mut selected = methods.get(req.method)
     if selected.is_none() && req.method == "HEAD" { selected = methods.get("GET") }

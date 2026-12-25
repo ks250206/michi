@@ -1,16 +1,18 @@
 module trie
 
 import std.url
+import std.regex
 
 // Edge keys combine the parent ID and a segment. A terminal holds indices
 // into the router, so different methods can use different capture names.
 pub struct Trie {
   edges: Map[String, Int],
+  constraints: Map[Int, Array[(String, Int)]],
   leaves: Map[Int, Map[String, Int]],
 }
 
 pub fn empty() -> Trie {
-  Trie { edges: Map.new(), leaves: Map.new() }
+  Trie { edges: Map.new(), constraints: Map.new(), leaves: Map.new() }
 }
 
 fn key(node: Int, segment: String) -> String {
@@ -34,61 +36,129 @@ pub fn insert(tree: Trie, method: String, path: String, index: Int) -> Result[Tr
   insert_required(present, method, omitted, index)
 }
 
+fn capture_name(part: String) -> String {
+  part.substring(1, part.find("{").unwrap_or(part.len())).unwrap_or("")
+}
+
+// Keep the outer braces separate from regex quantifiers such as {2,4}.
+// Validate the original expression too, so it cannot escape the anchor group.
+fn constraint(part: String) -> Result[String, String] {
+  let Some(start) = part.find("{") else {
+    return Ok("")
+  }
+  if !part.starts_with(":") || !part.ends_with("}") || start + 2 >= part.len() {
+    return Err("invalid route constraint: " + part)
+  }
+  let expr = part.substring(start + 1, part.len() - 1).unwrap_or("")
+  let pattern = "\\A(?:" + expr + ")\\z"
+  if pattern.byte_len() > 1024 {
+    return Err("route constraint too long: " + part)
+  }
+  if let Err(reason) = regex.is_match(expr, "") {
+    return Err("invalid route constraint " + part + ": " + reason)
+  }
+  if let Err(reason) = regex.is_match(pattern, "") {
+    return Err("invalid route constraint " + part + ": " + reason)
+  }
+  Ok(pattern)
+}
+
 fn insert_required(tree: Trie, method: String, path: String, index: Int) -> Result[Trie, String] {
-  if !path.starts_with("/") || path.contains("?") || path.contains("#") || method.is_empty() {
+  if !path.starts_with("/") || path.contains("#") || method.is_empty() {
     return Err("invalid route: " + method + " " + path)
   }
   let parts = path.split("/")
   let mut edges = tree.edges
+  let mut constraints = tree.constraints
   let mut node = 0
   let mut names: Array[String] = []
   for i in 1..<parts.len() {
     let part = parts[i]
     let mut label = "=" + part
+    let mut pattern = ""
     if part.starts_with(":") || part.starts_with("*") {
-      let name = part.substring(1, part.len()).unwrap_or("")
-      if name.is_empty() || names.contains(name) || (part.starts_with("*") && i + 1 != parts.len()) {
+      let name = capture_name(part)
+      if name.is_empty() || name.contains("?") || name.contains("}") || names.contains(name) || (part.starts_with("*") && i + 1 != parts.len()) {
         return Err("invalid capture: " + path)
       }
       names = names.push(name)
-      label = if part.starts_with(":") { ":" } else { "*" }
+      pattern = constraint(part)?
+      label = if part.starts_with(":") { ":" + pattern } else { "*" }
+    } else if part.contains("?") {
+      return Err("invalid route: " + method + " " + path)
     }
     let edge = key(node, label)
-    node = edges.get(edge).unwrap_or(edges.len() + 1)
-    edges = edges.insert(edge, node)
+    if let Some(child) = edges.get(edge) {
+      node = child
+    } else {
+      let child = edges.len() + 1
+      edges = edges.insert(edge, child)
+      if !pattern.is_empty() {
+        let rules = constraints.get(node).unwrap_or([])
+        if rules.len() >= 16 {
+          return Err("too many constraints at one node: " + path)
+        }
+        constraints = constraints.insert(node, rules.push((pattern, child)))
+      }
+      node = child
+    }
   }
   let methods = tree.leaves.get(node).unwrap_or(Map.new())
   if methods.get(method).is_some() {
     return Err("duplicate route: " + method + " " + path)
   }
-  Ok(Trie { edges: edges, leaves: tree.leaves.insert(node, methods.insert(method, index)) })
+  Ok(Trie { edges, constraints, leaves: tree.leaves.insert(node, methods.insert(method, index)) })
 }
 
-// Iterative depth-first search. Push lower-priority branches first so a
-// static dead end can still fall back to a parameter or a catch-all.
 pub fn lookup(tree: Trie, parts: Array[String]) -> Option[Map[String, Int]] {
-  let mut pending = [(0, 1)]
-  while let Some(((node, i), rest)) = pending.pop() {
+  try_lookup(tree, parts).unwrap_or(None)
+}
+
+// Each pending branch holds (child, next segment, constraint on the last
+// segment). Test on pop so a static hit never needs to run a regex.
+pub fn try_lookup(tree: Trie, parts: Array[String]) -> Result[Option[Map[String, Int]], String] {
+  let mut pending = [(0, 1, "")]
+  let mut checks = 0
+  let mut bytes_left = 65536
+  while let Some(((node, i, pattern), rest)) = pending.pop() {
     pending = rest
+    if !pattern.is_empty() {
+      let value = parts[i - 1]
+      checks += 1
+      bytes_left -= value.byte_len()
+      if checks > 128 || bytes_left < 0 {
+        return Err("route constraint budget exceeded")
+      }
+      if !regex.is_match(pattern, value)? { continue }
+    }
     if i == parts.len() {
       if let Some(methods) = tree.leaves.get(node) {
-        return Some(methods)
+        return Ok(Some(methods))
       }
     } else {
       if let Some(child) = tree.edges.get(key(node, "*")) {
-        pending = pending.push((child, parts.len()))
+        pending = pending.push((child, parts.len(), ""))
       }
       if !parts[i].is_empty() {
         if let Some(child) = tree.edges.get(key(node, ":")) {
-          pending = pending.push((child, i + 1))
+          pending = pending.push((child, i + 1, ""))
+        }
+        if let Some(rules) = tree.constraints.get(node) {
+          // LIFO: visit constrained edges in their original registration order.
+          let mut j = rules.len()
+          while j > 0 {
+            j -= 1
+            let (expr, child) = rules[j]
+            pending = pending.push((child, i + 1, expr))
+          }
         }
       }
       if let Some(child) = tree.edges.get(key(node, "=" + parts[i])) {
-        pending = pending.push((child, i + 1))
+        pending = pending.push((child, i + 1, ""))
       }
     }
   }
-  None
+  Ok(None)
 }
 
 pub fn decode(path: String) -> Result[Array[String], String] {
@@ -118,7 +188,7 @@ pub fn captures(pattern: String, parts: Array[String]) -> Array[(String, String)
     }
     if label.starts_with(":") || label.starts_with("*") {
       let value = if label.starts_with("*") { parts.slice(i, parts.len()).unwrap_or([]).join("/") } else { parts[i] }
-      out = out.push((label.substring(1, label.len()).unwrap_or(""), value))
+      out = out.push((capture_name(label), value))
     }
   }
   out

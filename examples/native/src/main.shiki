@@ -26,6 +26,7 @@ async fn dispatch(target: Endpoint, ctx: table.Context, item: web.StreamIncoming
 async fn client(addr: String) -> Result[Unit, String] effects { Async, Network } {
   let res = await web.request(addr, http.get("/peer"))?
   assert bytes.from_utf8(res.body)?.starts_with("127.0.0.1:")
+  assert await web.request(addr, http.get("/ws/123"))?.status == 404
   let socket = await WebSocket.connect(addr, "/ws/chat")?
   (await WebSocket.send_text(socket, "hello"))?
   assert await WebSocket.recv_text(socket)? == Some("chat:hello")
@@ -33,7 +34,7 @@ async fn client(addr: String) -> Result[Unit, String] effects { Async, Network }
 }
 
 async fn main() -> Result[Unit, String] effects { Async, Network, Console } {
-  let app = table.routes[Endpoint]().on("GET", "/peer", Peer).on("GET", "/ws/:room", Chat)
+  let app = table.routes[Endpoint]().on("GET", "/peer", Peer).on("GET", "/ws/:room{[a-z]+}", Chat)
   app.check()?
   let handle = async fn(item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network } {
     let req = transport.request(item)
@@ -49,7 +50,7 @@ async fn main() -> Result[Unit, String] effects { Async, Network, Console } {
   defer {
     let _ = await Http.close(server)
   }
-  let config = transport.ServeConfig { count: 2, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
+  let config = transport.ServeConfig { count: 3, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
   let results = await Task.join(web.serve_stream(server, handle, config.options()), client(addr))
   for result in results { result? }
   println("HTTP + WebSocket OK")

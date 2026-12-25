@@ -1,0 +1,134 @@
+import michi
+import michi.table
+import std.http
+import std.bytes
+
+struct Label {
+  name: String,
+}
+
+impl michi.SyncHandler for Label {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, self.name + ":" + ctx.param_opt("id").unwrap_or("-"))
+  }
+}
+
+@test async fn constraint_precedence() effects { Async, Clock, Network, Console } {
+  let app = michi.router()
+    .get_sync("/*path", Label { name: "rest" })
+    .get_sync("/:id", Label { name: "slug" })
+    .get_sync("/:id{[0-9]+}", Label { name: "number" })
+    .get_sync("/42", Label { name: "fixed" })
+  assert app.check().is_ok()
+  for pair in [("/42", "fixed:-"), ("/%34%33?q=9", "number:43"), ("/a1", "slug:a1"), ("/1a", "slug:1a"), ("/%2534", "slug:%34"), ("/43/a", "rest:-")] {
+    let res = await app.fetch(http.get(pair.0))
+    assert res.status == 200 && bytes.from_utf8(res.body) == Ok(pair.1)
+  }
+  assert (await app.fetch(http.get("/1%2F2"))).status == 400
+}
+
+@test async fn constraint_backtracking() effects { Async, Clock, Network, Console } {
+  let app = michi.router()
+    .get_sync("/42/only", Label { name: "literal" })
+    .get_sync("/:id{[0-9]+}/edit", Label { name: "edit" })
+    .get_sync("/:id{[0-9]{2}}/show", Label { name: "two" })
+    .get_sync("/:id{[0-9]{2}}/special", Label { name: "special" })
+    .get_sync("/:id{[0-9]+}/show", Label { name: "number" })
+    .get_sync("/:id/view", Label { name: "view" })
+    .get_sync("/*rest", Label { name: "rest" })
+  assert app.check().is_ok()
+  for pair in [("/42/edit", "edit:42"), ("/42/special", "special:42"), ("/42/show", "number:42"), ("/42/view", "view:42"), ("/42/more", "rest:-")] {
+    let res = await app.fetch(http.get(pair.0))
+    assert bytes.from_utf8(res.body) == Ok(pair.1)
+  }
+}
+
+@test fn constraint_registration() {
+  for path in ["/:id{}", "/:{x}", "/:id{[}", "/:id{(abc}", "/:id{a/b}", "/:id{x}extra", "/:id{x", "/:id}", "/*rest{.+}", "/:id{a}/:id{b}", "/:id{x}?/more"] {
+    assert table.routes[Int]().on("GET", path, 1).check().is_err()
+  }
+  let routes = table.routes[Int]().on("GET", "/:id{[0-9]+}", 1)
+  assert routes.on("GET", "/:other{[0-9]+}", 2).check().is_err()
+  assert routes.on("POST", "/:other{[0-9]+}", 2).check().is_ok()
+}
+
+@test async fn optional_group_and_methods() effects { Async, Clock, Network, Console } {
+  let sub = michi.router()
+    .get_sync("/:id{[0-9]{2,4}}?", Label { name: "get" })
+    .post_sync("/:id{[0-9]{2,4}}", Label { name: "post" })
+    .put_sync("/:id", Label { name: "plain" })
+  let app = michi.router().group("/v1/posts", sub)
+  assert app.check().is_ok()
+  let list = await app.fetch(http.get("/v1/posts"))
+  assert bytes.from_utf8(list.body) == Ok("get:-")
+  let item = await app.fetch(http.post("/v1/posts/42"))
+  assert bytes.from_utf8(item.body) == Ok("post:42")
+  assert (await app.fetch(http.get("/v1/posts/"))).status == 404
+  let rejected = await app.fetch(http.put("/v1/posts/42"))
+  assert rejected.status == 405 && rejected.header("allow") == Some("GET, HEAD, POST")
+  assert (await app.fetch(http.put("/v1/posts/12345"))).status == 200
+}
+
+@test async fn alternation_and_filenames() effects { Async, Clock, Network, Console } {
+  let app = michi.router()
+    .get_sync("/files/:id{.+[.](jpg|png)}", Label { name: "image" })
+    .get_sync("/tags/:id{colou?r|blue}", Label { name: "tag" })
+  assert app.check().is_ok()
+  let image = await app.fetch(http.get("/files/%E9%9B%AA.png"))
+  assert bytes.from_utf8(image.body) == Ok("image:雪.png")
+  for path in ["/tags/color", "/tags/colour", "/tags/blue"] {
+    assert (await app.fetch(http.get(path))).status == 200
+  }
+  for path in ["/tags/colorful", "/tags/skyblue", "/files/dir/a.jpg", "/files/a.png.txt"] {
+    assert (await app.fetch(http.get(path))).status == 404
+  }
+}
+
+@test fn constraint_limits() {
+  let mut routes = table.routes[Int]().on("GET", "/:plain", 0)
+  for i in 0..<16 {
+    routes = routes.on("GET", "/:id{" + i.to_string() + "}", i)
+  }
+  assert routes.check().is_ok()
+  assert routes.on("GET", "/:id{more}", 17).check().is_err()
+  let mut segment = "a"
+  for i in 0..<12 { segment = segment + segment }
+  assert routes.on("GET", "/other/:id{" + segment + "}", 0).check().is_err()
+  // Sixteen failures at 4096 bytes fit exactly. One extra byte per
+  // candidate must not silently route to the unconstrained fallback.
+  match routes.select(http.get("/" + segment), None) {
+    table.Found(0, _) => (),
+    _ => {
+      assert false
+    },
+  }
+  match routes.select(http.get("/" + segment + "x"), None) {
+    table.Rejected(michi.BadRequest(_)) => (),
+    _ => {
+      assert false
+    },
+  }
+}
+
+@test fn constraint_check_limit() {
+  let mut path = ""
+  let mut url = ""
+  for i in 0..<128 {
+    path = path + "/:id" + i.to_string() + "{a}"
+    url = url + "/a"
+  }
+  let routes = table.routes[Int]().on("GET", path, 1).on("GET", path + "/:last{a}", 2)
+  assert routes.check().is_ok()
+  match routes.select(http.get(url), None) {
+    table.Found(1, _) => (),
+    _ => {
+      assert false
+    },
+  }
+  match routes.select(http.get(url + "/a"), None) {
+    table.Rejected(michi.BadRequest(_)) => (),
+    _ => {
+      assert false
+    },
+  }
+}

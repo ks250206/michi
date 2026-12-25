@@ -1,10 +1,11 @@
 import std.http
 import michi.table
 
-enum Page { Hello }
+enum Page { Hello, Item }
 
 async fn dispatch(page: Page, ctx: table.Context) -> Result[http.Response, table.Error] effects { Async } {
   match page {
+    Item => ctx.text(http.StatusOk, ctx.param("id")?),
     Hello => {
       let name = ctx.param_opt("name").unwrap_or("world")
       ctx.text(http.StatusOk, "Hello, " + name)
@@ -13,6 +14,9 @@ async fn dispatch(page: Page, ctx: table.Context) -> Result[http.Response, table
 }
 
 pub async fn handle(req: http.Request) -> Result[http.Response, String] effects { Async } {
-  let routes = table.routes[Page]().on("GET", "/hello/:name?", Hello)
+  let routes = table.routes[Page]()
+    .on("GET", "/hello/:name?", Hello)
+    .on("GET", "/items/:id{[0-9]+}", Item)
+  routes.check()?
   Ok(await table.fetch(routes, req, None, dispatch))
 }
