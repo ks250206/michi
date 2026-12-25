@@ -2,6 +2,7 @@ module table
 
 import std.http
 import trie
+import host
 pub import context.{Context, Error, default_error, json, json_body, with_json}
 import context.{BadRequest, MethodNotAllowed, NotFound, Internal}
 
@@ -13,12 +14,13 @@ pub struct Entry[T] {
 
 pub struct Table[T] {
   tree: trie.Trie,
+  hosts: Map[String, (trie.Trie, Array[Entry[T]])],
   pub entries: Array[Entry[T]],
   pub problem: Option[String],
 }
 
 pub fn routes[T]() -> Table[T] {
-  Table { tree: trie.empty(), entries: [], problem: None }
+  Table { tree: trie.empty(), hosts: Map.new(), entries: [], problem: None }
 }
 
 pub enum Selection[T] {
@@ -34,12 +36,39 @@ impl[T] Table[T] {
       return self
     }
     match trie.insert(self.tree, method, path, self.entries.len()) {
-      Ok(tree) => Table { tree, entries: self.entries.push(Entry { method, path, target }), problem: None },
+      Ok(tree) => Table { tree, entries: self.entries.push(Entry { method, path, target }), ..self },
       Err(message) => Table { problem: Some(message), ..self },
     }
   }
 
+  pub fn has_hosts(self: Self) -> Bool { self.hosts.len() > 0 }
+
+  pub fn host(self: Self, name: String, sub: Self) -> Self {
+    if self.problem.is_some() {
+      return self
+    }
+    if sub.problem.is_some() {
+      return Table { problem: sub.problem, ..self }
+    }
+    if sub.has_hosts() {
+      return Table { problem: Some("host routers cannot be nested"), ..self }
+    }
+    let key = match host.registration(name) {
+      Ok(value) => value,
+      Err(_) => {
+        return Table { problem: Some("invalid route host: " + name), ..self }
+      },
+    }
+    if self.hosts.get(key).is_some() {
+      return Table { problem: Some("duplicate route host: " + name), ..self }
+    }
+    Table { hosts: self.hosts.insert(key, (sub.tree, sub.entries)), ..self }
+  }
+
   pub fn group(self: Self, prefix: String, sub: Self) -> Self {
+    if sub.has_hosts() {
+      return Table { problem: Some("group routes before binding a host"), ..self }
+    }
     if sub.problem.is_some() {
       return Table { problem: sub.problem, ..self }
     }
@@ -61,13 +90,29 @@ impl[T] Table[T] {
     if let Some(message) = self.problem {
       return Rejected(Internal(message))
     }
+    // Commit to one host before path/method selection. A miss on a
+    // registered host must never retry the default tree.
+    let mut tree = self.tree
+    let mut entries = self.entries
+    if self.has_hosts() {
+      let key = match host.request(req) {
+        Ok(name) => name,
+        Err(_) => {
+          return Rejected(BadRequest("invalid request authority"))
+        },
+      }
+      if let Some(site) = self.hosts.get(key) {
+        tree = site.0
+        entries = site.1
+      }
+    }
     let parts = match trie.decode(http.path_only(req)) {
       Ok(values) => values,
       Err(message) => {
         return Rejected(BadRequest(message))
       },
     }
-    let methods = match trie.try_lookup(self.tree, parts) {
+    let methods = match trie.try_lookup(tree, parts) {
       Ok(Some(found)) => found,
       Ok(None) => {
         return Missing
@@ -80,7 +125,7 @@ impl[T] Table[T] {
     if selected.is_none() && req.method == "HEAD" { selected = methods.get("GET") }
     if selected.is_none() { selected = methods.get("*") }
     if let Some(index) = selected {
-      let entry = self.entries[index]
+      let entry = entries[index]
       let ctx = Context { req, params: trie.captures(entry.path, parts), remote_addr: peer }
       return Found(entry.target, ctx)
     }
@@ -94,7 +139,7 @@ impl[T] Table[T] {
       let mut index = methods.get(target)
       if target == "HEAD" && index.is_none() { index = methods.get("GET") }
       if let Some(i) = index {
-        return Automatic(res, Some(self.entries[i].target))
+        return Automatic(res, Some(entries[i].target))
       }
       return Automatic(res, None)
     }

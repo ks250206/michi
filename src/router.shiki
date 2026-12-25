@@ -76,9 +76,17 @@ impl Router {
   pub fn recover_error(self: Self, handler: dyn ErrorHandler + Send + Sync) -> Self {
     Router { errors: Some(handler), ..self }
   }
+  pub fn host(self: Self, name: String, sub: Router) -> Self {
+    // Bind the same middleware stack as group(), preserving the exact paths.
+    let mut routes = sub.routes
+    if !sub.layers.is_empty() {
+      routes = router().group("", sub).routes
+    }
+    Router { routes: self.routes.host(name, routes), ..self }
+  }
   pub fn group(self: Self, prefix: String, sub: Router) -> Self {
-    if sub.routes.problem.is_some() {
-      return Router { routes: sub.routes, ..self }
+    if sub.routes.has_hosts() || sub.routes.problem.is_some() {
+      return Router { routes: self.routes.group(prefix, sub.routes), ..self }
     }
     let mut routes = self.routes
     for entry in sub.routes.entries {

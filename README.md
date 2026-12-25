@@ -76,6 +76,28 @@ Shiki では非同期関数型をフィールドに保存できません。各�
 - 式は Shiki の `std.regex` に従い、全体一致用の `\A(?:…)\z` を含めて UTF-8 で 1,024 バイトまで、各ノードで異なる式を16個まで登録できます。空の式、構文エラー、登録上限超過は `check()` で確認できます。
 - 1リクエストの照合は正規表現128回まで、照合対象の合計は65,536バイトまでです。同じ値を複数の式で試す場合は毎回加算します。超過時は 400 を返し、制約の緩いルートには進みません。静的パスで確定する場合、同じ位置の正規表現は実行しません。
 
+### ホスト別ルーティング
+
+`host(名前, 子ルーター)` で、同じパスをホストごとに別の処理へ割り当てられます。`michi.router()` と `michi.table` で共通です。
+
+```shiki
+let api = michi.router().get("/", Api {})
+let admin = michi.router()
+  .use_mw(michi.bearer_auth(Staff {}))
+  .get("/", Dashboard {})
+let app = michi.router()
+  .host("api.example", api)
+  .host("admin.example", admin)
+app.check()?
+```
+
+- 先にホストを確定し、その中だけでパス、メソッドを選びます。登録済みホストで 404 や 405 になっても親のルートには戻りません。自動 HEAD、OPTIONS、Allow も選択したホストの範囲内です。
+- 未登録のホストには親に直接登録したルートだけを使います。上の例では 404 です。`app.get("/", Landing {})` を追加すると未登録ホストの `/` だけに応答できます。ホスト登録がないアプリでは従来どおり Host は不要です。
+- 親の `use_mw`、`not_found`、`recover_error` は全体に適用します。`group` と同様、子からは各ルートとそのミドルウェアを引き継ぎます。子で先に `group` を組み、最後に `host` で登録します。ホストの入れ子や、正規化後に同一になるホストの重複は `check()` でエラーになります。
+- 登録名はポートなしの ASCII ホスト名（国際化ドメインは Punycode）または `[2001:db8::1]` のような角括弧付き IPv6 です。英字の大小と DNS 名末尾のドット1つは区別せず、IPv6 はアドレス値で比較します。ワイルドカードは使えません。リクエストのポートは十進数1〜5桁で 1〜65535 を許可し、ルート選択では無視します。
+- ホスト別ルーティングでは `Host` と `:authority` の両方がない場合、どちらかが重複・不正な場合は 400 です。両方ある場合は正規化した名前とポート（省略の有無を含む）が一致する必要があります。`Forwarded` と `X-Forwarded-Host` は参照しません。ホスト名はクライアントが指定できるため、管理用ルートには別途認証が必要です。
+- HTTP/2 の `:authority` を取得できるアダプターは [WASI の例](examples/wasi/src/main.shiki) のように `req.with_header(":authority", authority)` で渡します。#763 時点の Shiki の `std.web` は HTTP/2 の疑似ヘッダーを公開しないため、通常の `Host` だけを確認できます。`:authority` しかないリクエストはこの入口では 400 になります。
+
 ## 入力とエラー
 
 `Context` は `req`、`params`、`remote_addr` と、`param_int`、`query_param`、`header`、`cookie`、`bearer_token`、`text_body`、`form` を提供します。応答には `ctx.text`、`ctx.html`、`ctx.redirect`、`ctx.empty`、`michi.json` を使えます。

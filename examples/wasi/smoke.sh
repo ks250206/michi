@@ -22,4 +22,6 @@ test "$(curl -fsS --max-time 5 "http://$addr/hello/michi")" = "Hello, michi"
 test "$(curl -sS -o /dev/null --max-time 5 -w '%{http_code}' "http://$addr/missing")" = 404
 test "$(curl -fsS --max-time 5 "http://$addr/items/42")" = "42"
 test "$(curl -sS -o /dev/null --max-time 5 -w '%{http_code}' "http://$addr/items/42abc")" = 404
+test "$(curl -fsS --max-time 5 -H "Host: Admin.Example:18764" "http://$addr/hello")" = "admin"
+test "$(curl -sS -o /dev/null --max-time 5 -w '%{http_code}' -H "Host: admin.example" "http://$addr/items/42")" = 404
 echo "michi on ${1:-wasmtime} OK"
