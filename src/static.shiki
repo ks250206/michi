@@ -1,0 +1,48 @@
+module static
+
+import std.web
+import std.http
+import std.url
+import std.hash
+import std.cache
+import context.{Context}
+import router.{StreamHandler}
+
+pub struct Files {
+  pub root: String,
+  pub cache_seconds: Int = 0,
+  pub max_bytes: Int = 65536,
+}
+
+// Mount at /prefix/*path. Re-encode the decoded segments so std.web does
+// exactly one decode and applies its own filename rules under the FS policy.
+pub async fn file(files: Files, ctx: Context) -> Result[http.Response, String] effects { Async, FileSystem } {
+  let mut target = "/" + files.root
+  let path = ctx.param("path").unwrap_or("")
+  for part in path.split("/") {
+    if part.is_empty() || part == "." || part == ".." || part.contains("\\") || part.contains(":") {
+      return Ok(http.empty(400))
+    }
+    target = target + "/" + url.encode(part)?
+  }
+  let res = match await web.static_file_limit(http.get(target), files.max_bytes) {
+    Ok(response) => response,
+    Err(_) => {
+      return Ok(http.empty(404))
+    },
+  }
+  if res.status != 200 {
+    return Ok(res)
+  }
+  let tag = "\"" + hash.sha256(res.body)? + "\""
+  let cached = cache.etag_matches(ctx.header("if-none-match").unwrap_or(""), tag)
+  let reply = if cached { http.empty(304) } else if ctx.req.method == "HEAD" { http.Response { body: [], ..res } } else { res }
+  Ok(reply.with_header("etag", tag).with_header("cache-control", "public, max-age=" + files.cache_seconds.to_string()))
+}
+
+impl StreamHandler for Files {
+  async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, FileSystem } {
+    let res = await file(self, ctx)?
+    await web.respond_whole(item, res)
+  }
+}

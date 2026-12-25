@@ -1,0 +1,66 @@
+import michi
+import michi.static as assets
+import std.http
+import std.web
+import std.bytes
+
+struct Peer {}
+impl michi.Handler for Peer {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    ctx.text(http.StatusOk, ctx.remote_addr.unwrap_or("missing"))
+  }
+}
+
+struct Echo {}
+impl michi.SocketHandler for Echo {
+  async fn connected(self: Self, ctx: michi.Context, socket: WebSocket) -> Result[Unit, String] effects { Async, Network } {
+    let message = await WebSocket.recv_text(socket)?.unwrap_or("")
+    await WebSocket.send_text(socket, ctx.param("room").unwrap_or("") + ":" + message)
+  }
+}
+
+struct Locked {}
+impl michi.Verifier for Locked {
+  async fn verify(self: Self, _token: String) -> Result[Bool, michi.Error] effects { Async } {
+    Ok(false)
+  }
+}
+
+struct Feed {}
+impl michi.StreamHandler for Feed {
+  async fn stream(self: Self, _ctx: michi.Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network } {
+    await michi.events(item, [http.server_event("hello")])
+  }
+}
+
+async fn client(addr: String) -> Result[Unit, String] effects { Async, Network } {
+  let res = await web.request(addr, http.get("/peer"))?
+  assert bytes.from_utf8(res.body)?.starts_with("127.0.0.1:")
+  assert (await WebSocket.connect(addr, "/private")).is_err()
+  let events = await web.request(addr, http.get("/events"))?
+  assert bytes.from_utf8(events.body)?.contains("data: hello")
+  let file = await web.request(addr, http.get("/assets/hello.txt"))?
+  assert file.status == 200 && bytes.from_utf8(file.body)? == "hello michi\n"
+  let cached = http.get("/assets/hello.txt").with_header("if-none-match", file.header("etag").unwrap())
+  assert await web.request(addr, cached)?.status == 304
+  assert await web.request(addr, http.get("/assets/%2e%2e/policy.json"))?.status == 400
+  let ws = await WebSocket.connect(addr, "/ws/chat")?
+  (await WebSocket.send_text(ws, "hello"))?
+  assert await WebSocket.recv_text(ws)? == Some("chat:hello")
+  await WebSocket.close(ws)
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
+  let address = "127.0.0.1:18763"
+  let locked = michi.router().use_mw(michi.bearer_auth(Locked {})).ws("/", Echo {})
+  let app = michi.router().get("/peer", Peer {}).ws("/ws/:room", Echo {}).group("/private", locked).stream("GET", "/events", Feed {}).stream("GET", "/assets/*path", assets.Files { root: "public", cache_seconds: 60, .. })
+  let config = michi.ServeConfig { count: 7, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
+  let server = await web.listen_stream(address, web.stream_options())?
+  defer {
+    let _ = await Http.close(server)
+  }
+  let results = await Task.join(michi.serve_stream(server, app, config), client(address))
+  for result in results { result? }
+  println("HTTP + WebSocket OK")
+  Ok(())
+}

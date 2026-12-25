@@ -1,0 +1,118 @@
+module middleware
+
+import context.{Context, Error, Internal, HttpError, Unauthorized}
+import router.{Middleware}
+import std.http
+
+pub struct Cors {
+  options: http.CorsOptions,
+}
+
+pub fn cors(options: http.CorsOptions) -> Cors { Cors { options } }
+
+impl Middleware for Cors {
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
+    if ctx.req.method == "OPTIONS" && ctx.header("origin").is_some() && ctx.header("access-control-request-method").is_some() {
+      match http.empty(204).with_cors_options(self.options) {
+        Ok(response) => {
+          return Ok(Some(response))
+        },
+        Err(message) => {
+          return Err(Internal(message))
+        },
+      }
+    }
+    Ok(None)
+  }
+
+  async fn after(self: Self, _ctx: Context, res: http.Response, _elapsed_ns: Int) -> http.Response effects { Async } {
+    res.with_cors_options(self.options).unwrap_or(http.empty(500))
+  }
+}
+
+pub trait Verifier {
+  async fn verify(self: Self, token: String) -> Result[Bool, Error] effects { Async, Network, Clock }
+}
+
+pub struct Bearer {
+  verifier: dyn Verifier + Send + Sync,
+}
+
+pub fn bearer_auth(verifier: dyn Verifier + Send + Sync) -> Bearer { Bearer { verifier } }
+
+impl Middleware for Bearer {
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Network, Clock } {
+    if let Some(token) = ctx.bearer_token() {
+      let verifier = self.verifier
+      if await verifier.verify(token)? {
+        return Ok(None)
+      }
+    }
+    Err(Unauthorized("Unauthorized"))
+  }
+}
+
+pub struct Logger {}
+
+pub fn logger() -> Logger { Logger {} }
+
+impl Middleware for Logger {
+  async fn after(self: Self, ctx: Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async, Console } {
+    println(ctx.remote_addr.unwrap_or("-") + " " + ctx.req.method + " " + http.path_only(ctx.req) + " " + res.status.to_string() + " " + elapsed_ns.to_string() + "ns")
+    res
+  }
+}
+
+// Fixed windows, with a bounded map shared by all worker lanes. Only the
+// transport peer is trusted. No client-controlled proxy headers are read.
+pub struct RateLimit {
+  state: Mutex[(Int, Map[String, Int])],
+  max_requests: Int,
+  window_ms: Int,
+}
+
+pub async fn rate_limit(max_requests: Int, window_ms: Int) -> Result[RateLimit, String] effects { Async } {
+  if max_requests < 1 || window_ms < 1 {
+    return Err("invalid rate limit")
+  }
+  let counts: Map[String, Int] = Map.new()
+  let state = await Mutex.new((-1, counts))?
+  Ok(RateLimit { state, max_requests, window_ms })
+}
+
+fn peer_ip(addr: String) -> String {
+  if addr.starts_with("[") {
+    return addr.split("]")[0] + "]"
+  }
+  addr.split(":")[0]
+}
+
+impl Middleware for RateLimit {
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock } {
+    let Some(addr) = ctx.remote_addr else {
+      return Err(Internal("missing peer address"))
+    }
+    let ip = peer_ip(addr)
+    let now = match await Clock.monotonic_nanos() {
+      Ok(n) => n / 1000000 / self.window_ms,
+      Err(message) => {
+        return Err(Internal(message))
+      },
+    }
+    let limit = self.max_requests
+    let admitted = await Mutex.with(self.state, fn(state: (Int, Map[String, Int])) {
+      let counts = if now > state.0 { Map.new() } else { state.1 }
+      let count = counts.get(ip).unwrap_or(0)
+      if count >= limit || (count == 0 && counts.len() >= 256) {
+        (state, false)
+      } else {
+        ((now.max(state.0), counts.insert(ip, count + 1)), true)
+      }
+    })
+    match admitted {
+      Ok(true) => Ok(None),
+      Ok(false) => Err(HttpError(429, "Too Many Requests")),
+      Err(message) => Err(Internal(message)),
+    }
+  }
+}

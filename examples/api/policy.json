@@ -1,0 +1,9 @@
+{
+  "listen": ["127.0.0.1:8763"],
+  "clock": true,
+  "signals": ["interrupt", "terminate"],
+  "http_max_connections": 64,
+  "http_max_h2_streams": 32,
+  "http_max_handlers": 40,
+  "http_response_timeout_ms": 15000
+}

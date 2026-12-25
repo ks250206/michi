@@ -1,0 +1,111 @@
+module trie
+
+import std.url
+
+// Edge keys combine the parent ID and a segment. A terminal holds indices
+// into the router, so different methods can use different capture names.
+pub struct Trie {
+  edges: Map[String, Int],
+  leaves: Map[Int, Map[String, Int]],
+}
+
+pub fn empty() -> Trie {
+  Trie { edges: Map.new(), leaves: Map.new() }
+}
+
+fn key(node: Int, segment: String) -> String {
+  node.to_string() + "/" + segment
+}
+
+pub fn insert(tree: Trie, method: String, path: String, index: Int) -> Result[Trie, String] {
+  if !path.starts_with("/") || path.contains("?") || path.contains("#") || method.is_empty() {
+    return Err("invalid route: " + method + " " + path)
+  }
+  let parts = path.split("/")
+  let mut edges = tree.edges
+  let mut node = 0
+  let mut names: Array[String] = []
+  for i in 1..<parts.len() {
+    let part = parts[i]
+    let mut label = "=" + part
+    if part.starts_with(":") || part.starts_with("*") {
+      let name = part.substring(1, part.len()).unwrap_or("")
+      if name.is_empty() || names.contains(name) || (part.starts_with("*") && i + 1 != parts.len()) {
+        return Err("invalid capture: " + path)
+      }
+      names = names.push(name)
+      label = if part.starts_with(":") { ":" } else { "*" }
+    }
+    let edge = key(node, label)
+    node = edges.get(edge).unwrap_or(edges.len() + 1)
+    edges = edges.insert(edge, node)
+  }
+  let methods = tree.leaves.get(node).unwrap_or(Map.new())
+  if methods.get(method).is_some() {
+    return Err("duplicate route: " + method + " " + path)
+  }
+  Ok(Trie { edges: edges, leaves: tree.leaves.insert(node, methods.insert(method, index)) })
+}
+
+// Iterative depth-first search. Push lower-priority branches first so a
+// static dead end can still fall back to a parameter or a catch-all.
+pub fn lookup(tree: Trie, parts: Array[String]) -> Option[Map[String, Int]] {
+  let mut pending = [(0, 1)]
+  while let Some(((node, i), rest)) = pending.pop() {
+    pending = rest
+    if i == parts.len() {
+      if let Some(methods) = tree.leaves.get(node) {
+        return Some(methods)
+      }
+    } else {
+      if let Some(child) = tree.edges.get(key(node, "*")) {
+        pending = pending.push((child, parts.len()))
+      }
+      if !parts[i].is_empty() {
+        if let Some(child) = tree.edges.get(key(node, ":")) {
+          pending = pending.push((child, i + 1))
+        }
+      }
+      if let Some(child) = tree.edges.get(key(node, "=" + parts[i])) {
+        pending = pending.push((child, i + 1))
+      }
+    }
+  }
+  None
+}
+
+pub fn decode(path: String) -> Result[Array[String], String] {
+  if !path.starts_with("/") {
+    return Err("expected absolute path")
+  }
+  let mut parts: Array[String] = []
+  for raw in path.split("/") {
+    let part = url.decode(raw)?
+    if part.contains("/") || part.contains("\\") {
+      return Err("encoded path separator")
+    }
+    parts = parts.push(part)
+  }
+  Ok(parts)
+}
+
+pub fn captures(pattern: String, parts: Array[String]) -> Array[(String, String)] {
+  let mut out: Array[(String, String)] = []
+  let labels = pattern.split("/")
+  for i in 1..<labels.len() {
+    let label = labels[i]
+    if label.starts_with(":") || label.starts_with("*") {
+      let value = if label.starts_with("*") { parts.slice(i, parts.len()).unwrap_or([]).join("/") } else { parts[i] }
+      out = out.push((label.substring(1, label.len()).unwrap_or(""), value))
+    }
+  }
+  out
+}
+
+pub fn mount(prefix: String, path: String) -> String {
+  let mut base = ""
+  for part in prefix.split("/") {
+    if !part.is_empty() { base = base + "/" + part }
+  }
+  if path == "/" && !base.is_empty() { base } else { base + path }
+}

@@ -1,0 +1,117 @@
+module server
+
+import std.http
+import context
+import std.web
+import router.{Router, Plan, prepare, finish, Upgrade, Streaming, Call, SyncCall, Reply}
+
+pub struct ServeConfig {
+  pub count: Int = 0,
+  pub limit: Int = 8,
+  pub max_connections: Option[Int] = None,
+  pub max_h2_streams: Option[Int] = None,
+  pub response_timeout_ms: Option[Int] = None,
+  pub body_limit: Int = 65536,
+}
+
+impl ServeConfig {
+  pub fn options(self: Self) -> web.ServeOptions {
+    web.ServeOptions { count: self.count, limit: self.limit, max_connections: self.max_connections, max_h2_streams: self.max_h2_streams, response_timeout_ms: self.response_timeout_ms }
+  }
+}
+
+// Buffered std.web callbacks receive a Request only. Use serve_stream for
+// peer addresses, upgrades and streaming handlers.
+pub async fn serve(server: HttpServer, app: Router, config: ServeConfig) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
+  app.check()?
+  let handle = async fn(req: http.Request) -> Result[http.Response, String] effects { Async, Network, Clock, Console } {
+    Ok(await app.fetch(req))
+  }
+  await web.serve_concurrent(server, handle, config.options())
+}
+
+async fn buffered(app: Router, plan: Plan, item: web.StreamIncoming, limit: Int) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
+  let completed = match await web.read_request(item, limit) {
+    Ok(req) => Plan { ctx: context.Context { req: req, ..plan.ctx }, ..plan },
+    Err(_) => Plan { action: Reply(http.empty(413)), ..plan },
+  }
+  let res = await finish(app, completed)
+  await web.respond_whole(item, res)
+}
+
+pub async fn incoming(app: Router, item: web.StreamIncoming, limit: Int) -> Result[Unit, String] effects { Async, Network, Clock, Console, FileSystem } {
+  let req = http.Request { method: item.method, path: item.path, headers: item.headers, body: [] }
+  let plan = await prepare(app, req, Some(item.remote_addr))
+  match plan.action {
+    Upgrade(handler) => {
+      if item.is_websocket_upgrade() {
+        let handshake = await finish(app, Plan { action: Reply(http.empty(101)), ..plan })
+        if handshake.status != 101 {
+          return await web.respond_whole(item, handshake)
+        }
+        match await web.upgrade_stream_websocket_with_headers(item, handshake.headers) {
+          Ok(socket) => {
+            defer {
+              let _ = await WebSocket.close(socket)
+            }
+            return await handler.connected(plan.ctx, socket)
+          },
+          Err(_) => {
+            return await web.respond_whole(item, http.empty(400))
+          },
+        }
+      }
+    },
+    Streaming(handler) => {
+      return await handler.stream(plan.ctx, item)
+    },
+    Call(_) => {
+      return await buffered(app, plan, item, limit)
+    },
+    SyncCall(_) => {
+      return await buffered(app, plan, item, limit)
+    },
+    _ => (),
+  }
+  let response = await finish(app, plan)
+  await web.respond_whole(item, response)
+}
+
+pub async fn serve_stream(server: HttpServer, app: Router, config: ServeConfig) -> Result[Unit, String] effects { Async, Network, Clock, Console, FileSystem } {
+  app.check()?
+  if config.body_limit < 1 {
+    return Err("invalid body_limit")
+  }
+  let handle = async fn(item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, Clock, Console, FileSystem } {
+    await incoming(app, item, config.body_limit)
+  }
+  await web.serve_stream(server, handle, config.options())
+}
+
+pub async fn events(item: web.StreamIncoming, messages: Array[http.ServerEvent]) -> Result[Unit, String] effects { Async, Network } {
+  let body = await web.respond_events(item, web.stream_options())?
+  defer {
+    let _ = await Io.close(body)
+  }
+  for message in messages { await web.send_event(body, message)? }
+  Ok(())
+}
+
+pub async fn serve_until_signal(server: HttpServer, app: Router, config: ServeConfig, grace_ms: Int) -> Result[Option[String], String] effects { Async, Network, Clock, Console, Process } {
+  app.check()?
+  let handle = async fn(req: http.Request) -> Result[http.Response, String] effects { Async, Network, Clock, Console } {
+    Ok(await app.fetch(req))
+  }
+  await web.serve_until_signal(server, handle, config.options(), grace_ms)
+}
+
+pub async fn serve_stream_until_signal(server: HttpServer, app: Router, config: ServeConfig, grace_ms: Int) -> Result[Option[String], String] effects { Async, Network, Clock, Console, Process, FileSystem } {
+  app.check()?
+  if config.body_limit < 1 {
+    return Err("invalid body_limit")
+  }
+  let handle = async fn(item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, Clock, Console, FileSystem } {
+    await incoming(app, item, config.body_limit)
+  }
+  await web.serve_stream_until_signal(server, handle, config.options(), grace_ms)
+}

@@ -1,0 +1,95 @@
+import michi
+import std.http
+import std.bytes
+
+struct Token {}
+impl michi.Verifier for Token {
+  async fn verify(self: Self, token: String) -> Result[Bool, michi.Error] effects { Async } {
+    Ok(token == "test")
+  }
+}
+
+struct Stamp { name: String }
+impl michi.Middleware for Stamp {
+  async fn after(self: Self, ctx: michi.Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async } {
+    res.with_header("x-stamp", self.name)
+  }
+}
+
+struct User {}
+@serde(deny_unknown_fields)
+pub struct Input { pub name: String }
+
+impl michi.Handler for User {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    await michi.with_json[Input](ctx, create_user)
+  }
+}
+
+async fn create_user(_ctx: michi.Context, value: Input) -> Result[http.Response, michi.Error] effects { Async } {
+  if value.name.is_empty() {
+    return Err(michi.UnprocessableEntity("name required"))
+  }
+  michi.json(http.StatusCreated, value)
+}
+
+@test async fn json_and_layers() effects { Async, Clock, Network, Console } {
+  let users = michi.router()
+    .use_mw(michi.cors(http.cors_options("https://example.org")))
+    .use_mw(michi.bearer_auth(Token {}))
+    .use_mw(Stamp { name: "inner" })
+    .post("/", User {})
+  let app = michi.router().use_mw(Stamp { name: "outer" }).group("/users", users)
+  let denied = await app.fetch(http.post("/users"))
+  assert denied.status == 401
+  assert denied.header("access-control-allow-origin") == Some("https://example.org")
+  let preflight = http.request("OPTIONS", "/users").with_header("origin", "https://example.org").with_header("access-control-request-method", "POST")
+  assert (await app.fetch(preflight)).status == 204
+  let req = http.post("/users").with_header("authorization", "Bearer test")
+  let good = await app.fetch(req.with_json_body("{\"name\":\"Alice\"}").unwrap())
+  assert good.status == 201
+  assert good.header_values("x-stamp") == ["inner", "outer"]
+  assert (await app.fetch(req.with_json_body("{}").unwrap())).status == 400
+  assert (await app.fetch(req.with_json_body("{\"name\":\"\"}").unwrap())).status == 422
+}
+
+@test async fn peer_limits() effects { Async, Clock, Network, Console } {
+  let limiter = (await michi.rate_limit(1, 60000)).unwrap()
+  let app = michi.router().use_mw(limiter)
+  let req = http.get("/").with_header("x-forwarded-for", "untrusted")
+  assert (await app.fetch_from(req, Some("127.0.0.1:80"))).status == 404
+  assert (await app.fetch_from(req, Some("127.0.0.1:90"))).status == 429
+  assert (await app.fetch_from(req, Some("[::1]:80"))).status == 404
+  assert (await app.fetch(req)).status == 500
+}
+
+struct Custom {}
+impl michi.ErrorHandler for Custom {
+  fn render(self: Self, _ctx: michi.Context, _err: michi.Error) -> http.Response {
+    http.empty(418)
+  }
+}
+
+struct Missing {}
+impl michi.Handler for Missing {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    ctx.empty(http.StatusGone)
+  }
+}
+
+@test async fn error_hooks() effects { Async, Clock, Network, Console } {
+  let app = michi.router().recover_error(Custom {})
+  assert (await app.fetch(http.get("/unknown"))).status == 418
+  assert (await app.not_found(Missing {}).fetch(http.get("/unknown"))).status == 410
+  let invalid = app.get("/*bad/path", Missing {})
+  assert invalid.check().is_err()
+}
+
+@test async fn auth_scope() effects { Async, Clock, Network, Console } {
+  let private = michi.router().use_mw(michi.bearer_auth(Token {})).get("/", Missing {})
+  let app = michi.router().get("/", Missing {}).group("/private", private)
+  assert (await app.fetch(http.get("/"))).status == 410
+  let req = http.get("/private").with_header("authorization", "Bearer test")
+  assert (await app.fetch(req)).status == 410
+  assert (await app.fetch(req.with_header("authorization", "Bearer second"))).status == 401
+}

@@ -1,71 +1,87 @@
 # michi（道）
 
-Lightweight, type-safe async HTTP router and web framework for the [Shiki](https://github.com/ks250206/shiki-lang) programming language.
+[Shiki](https://github.com/ks250206/shiki-lang) 向けの HTTP ルーターです。ルート定義を通信なしのテスト、HTTP サーバー、同じポートの WebSocket に使えます。HTTP の解析、TLS、アップグレードの検証、ポリシーの適用は `std.http` と `std.web` が担当します。
 
-> **Status**: Design phase — see [DESIGN.md](./DESIGN.md) for the full architecture and roadmap.
+## 試す
 
-## Goals
+[shiki-lang#763 の実装](https://github.com/ks250206/shiki-lang/tree/4d892c64ae40366c19cd5c21cc58d3c4c1bbcf28) を含む CLI が必要です。動作確認に使ったブランチは `staging/v011-763-http-server-extensions` です。
 
-- Built cleanly on top of Shiki's standard `std.http` and `std.web` (HTTP/1.1, HTTP/2, TLS, streaming bodies, SSE, WASI 0.2).
-- Expressive routing: method helpers (`get`, `post`, `put`, `patch`, `delete`), path parameters (`:id`), wildcard (`*path`), route groups (`group("/api/v1", ...)`), nested routers, and automatic `405 Method Not Allowed` with `Allow` headers.
-- Async-first handlers (`async fn`) matching Shiki's stackless coroutine + multithreaded executor model, plus thin helpers for pure synchronous handlers.
-- Composable middleware (`use`, group-scoped middleware, CORS, logging, error handling, auth).
-- Type-safe JSON / DTO validation leveraging Shiki's `@serde` (`Codec` trait), `invariant`, and `newtype ... where ...`.
-- Zero-socket unit testing (`await app.fetch(req)`), plus first-class deployment to Native AOT (`web.serve_concurrent` / `web.serve_stream`), **Wasmtime** (`wasmtime serve`), and **Fermyon Spin** (`spin up`) via standard `wasi:http/proxy@0.2.0`.
+```sh
+git clone --depth 1 -b staging/v011-763-http-server-extensions https://github.com/ks250206/shiki-lang.git ../shiki-lang
+cargo build --locked --manifest-path ../shiki-lang/Cargo.toml -p shiki-cli --bin shiki
+export PATH="$PWD/../shiki-lang/target/debug:$PATH"
+shiki test
+(cd examples/loopback && shiki run --policy policy.json)
+cd examples/api
+shiki run --policy policy.json
+```
 
-## Planned API Preview
+別の端末から試せます。Ctrl-C または SIGTERM で受付を止め、最大5秒間、処理中のリクエストを待ちます。
+
+```sh
+curl -i http://127.0.0.1:8763/health
+curl -i --json '{"text":"こんにちは"}' http://127.0.0.1:8763/v1/messages
+curl -i --json '{}' http://127.0.0.1:8763/v1/messages
+```
+
+同じポートの `ws://127.0.0.1:8763/v1/echo` は受信したテキストを返します。[実装例](examples/api/src/main.shiki)と[許可ポリシー](examples/api/policy.json)を参照してください。自分のプロジェクトでは `shiki add michi --path ../michi` で取り込めます。
+
+## ルートを作る
 
 ```shiki
-import std.http
-import std.web
 import michi
+import std.http
 
-@serde(rename_all = "camelCase", deny_unknown_fields)
-struct CreateUserInput {
-  name: String,
-  age: Int,
+struct Hello {}
+
+impl michi.Handler for Hello {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let name = ctx.param("name")?
+    ctx.text(http.StatusOk, "Hello, " + name)
+  }
 }
 
-async fn get_user(ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Database } {
-  let id = ctx.param("id")?
-  ctx.json(http.StatusOk, User { id, name: "Alice" })
-}
-
-async fn create_user(ctx: michi.Context, input: CreateUserInput) -> Result[http.Response, michi.Error] effects { Async, Database } {
-  ctx.json(http.StatusCreated, input)
-}
-
-fn build_app() -> michi.Router {
-  let api = michi.router()
-    .get("/users/:id", get_user)
-    .post_json[CreateUserInput]("/users", create_user)
-
-  michi.router()
-    .get_sync("/health", fn(ctx) { ctx.text(http.StatusOk, "ok") })
-    .group("/api/v1", api)
+@test async fn hello() effects { Async, Network, Clock, Console } {
+  let app = michi.router().get("/hello/:name", Hello {})
+  assert app.check().is_ok()
+  let res = await app.fetch(http.get("/hello/michi"))
+  assert res.status == 200
 }
 ```
 
-## Planned Installation
+Shiki では非同期関数型をフィールドに保存できません。各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
 
-```bash
-shiki add michi --git https://github.com/ks250206/michi.git --tag v0.1.0
-```
+- `get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`any` と各 `*_sync`、任意のメソッド用の `on` を提供します。
+- セグメントごとに静的パス、`:name`、末尾の `*path` の順に探索し、パス確定後にメソッドを選びます。末尾のスラッシュは区別します。パスを分割してから一度だけデコードし、不正なエスケープと区切り文字の混入は 400 で拒否します。
+- 同じメソッドで `/:id` と `/:name` を重ねるなどの登録エラーは `app.check()` で取得できます。サーバーは受付前に検査します。無効なルーターの `fetch` は 500 を返します。
+- 未登録パスは 404、メソッドが合わない場合はソート済みの Allow ヘッダー付き 405 です。GET から HEAD を補い、HEAD の本文を除きます。未登録の OPTIONS には Allow 付き 204 を返します。
+- `group(prefix, sub)` と `nest` は子の `/` を prefix 自身に割り当てます。`use_mw` はそのルーター全体に適用されます。before は外から内、after は内から外へ進みます。途中で応答やエラーを返すと、その手前まで通過した層の after が実行されます。
 
-## Deployment Targets
+## 入力とエラー
 
-- **Native AOT**: `shiki build --target native` (`web.serve_concurrent` / `web.serve_stream`, full `FileSystem` / `Database` / WebSocket support)
-- **Wasmtime (`wasi:http/proxy@0.2.0`)**: `shiki build --target wasip2 -o handler.wasm && wasmtime serve -S cli=n --addr 127.0.0.1:8080 handler.wasm`
-- **Fermyon Spin (`wasi:http/proxy@0.2.0`)**: mount `handler.wasm` as a `trigger.http` component (`route = "/..."`) and run `spin up`
+`Context` は `req`、`params`、`remote_addr` と、`param_int`、`query_param`、`header`、`cookie`、`bearer_token`、`text_body`、`form` を提供します。応答には `ctx.text`、`ctx.html`、`ctx.redirect`、`ctx.empty`、`michi.json` を使えます。
 
-## Documentation
+Codec の型情報を受け取れるトップレベル関数で JSON を変換します。`michi.json_body[Input](ctx)?` または `await michi.with_json[Input](ctx, create_user)` を POST、PUT、PATCH などのハンドラ内で使えます。DTO とフィールドを公開してください。[型付き入力のテスト](tests/middleware.shiki)も参照できます。
 
-- [DESIGN.md](./DESIGN.md) — Architecture, routing semantics, effect strategy, middleware, validation, and phased roadmap (Japanese)
+- Content-Type、UTF-8、JSON、DTO の変換失敗は 400 です。ドメイン制約は `michi.validate(result)?` で 422 に変換します。
+- `michi.Internal` の詳細は既定の応答に含めません。ルートルーターの `recover_error` と `not_found` でエラー表示を変更できます。
+- `cors(http.cors_options(origin))` を `bearer_auth(verifier)` より先に登録すると、プリフライトを認証前に処理できます。`logger()` は接続元、メソッド、クエリを除いたパス、ステータス、経過時間を記録します。
+- `await michi.rate_limit(60, 60000)?` は IP ごとの固定時間枠を使います。ポートや転送ヘッダーはキーに含めません。1枠に最大256個の IP を保持し、上限後の新規 IP は 429、接続元のない要求は 500 にします。テストでは `fetch_from(req, Some("127.0.0.1:1234"))` を使えます。
 
-## Related Issues in `shiki-lang`
+## サーバーの選択
 
-- [ks250206/shiki-lang#763](https://github.com/ks250206/shiki-lang/issues/763) — HTTP server primitives (same-port WebSocket upgrade, `remote_addr`, configurable concurrency limits, configurable response timeout)
-- [ks250206/shiki-lang#730](https://github.com/ks250206/shiki-lang/issues/730) — Generic effects & effect groups (Phase 17.4a)
+| 入口 | 用途 |
+|---|---|
+| `app.fetch(req)` | ソケット不要の HTTP テスト。WebSocket は 426、ストリーム専用ルートは 501 |
+| `michi.serve` | 通常の HTTP 用。標準の `web.serve_concurrent` が渡す Request には接続元情報がありません |
+| `michi.serve_stream` | `web.listen_stream` または `web.listen_stream_tls` と組み合わせ、接続元、HTTP、WebSocket、SSE、ファイルを同じポートで扱います |
+| `serve_until_signal`、`serve_stream_until_signal` | シグナルを受けて停止する各サーバーのバリエーション |
+
+`ServeConfig` の count、limit、max_connections、max_h2_streams、response_timeout_ms はそのまま `web.ServeOptions` に渡します。上限はホストのポリシーに従います。ストリームサーバー上の通常ルートは before の通過後、最大 body_limit バイト（既定 65536）を読みます。before ではヘッダーとパスを参照してください。
+
+`ws` はアップグレード前にミドルウェアを実行します。接続が終わると michi がソケットを閉じます。`stream` は before を通過後、応答の送信と終了をハンドラに委ねます。送信後に after は実行されません。[ループバック例](examples/loopback/src/main.shiki)は SSE、認証による拒否、WebSocket、`michi.static.Files` の ETag とパス検査を実通信で確認します。
+
+[設計書](DESIGN.md)は当初の構想とロードマップです。現在の API はこの README とテストを参照してください。
 
 ## License
 

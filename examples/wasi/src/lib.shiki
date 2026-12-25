@@ -1,0 +1,16 @@
+import std.http
+import michi
+
+struct Hello {}
+
+impl michi.Handler for Hello {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let name = ctx.param("name")?
+    ctx.text(http.StatusOk, "Hello, " + name)
+  }
+}
+
+pub async fn handle(req: http.Request) -> Result[http.Response, String] effects { Async, Network, Clock, Console } {
+  let app = michi.router().get("/hello/:name", Hello {})
+  Ok(await app.fetch(req))
+}

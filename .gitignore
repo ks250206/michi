@@ -1,3 +1,4 @@
 target/
 .shiki/
 .DS_Store
+/examples/wasi/*.wasm
