@@ -11,7 +11,7 @@ Lightweight, type-safe async HTTP router and web framework for the [Shiki](https
 - Async-first handlers (`async fn`) matching Shiki's stackless coroutine + multithreaded executor model, plus thin helpers for pure synchronous handlers.
 - Composable middleware (`use`, group-scoped middleware, CORS, logging, error handling, auth).
 - Type-safe JSON / DTO validation leveraging Shiki's `@serde` (`Codec` trait), `invariant`, and `newtype ... where ...`.
-- Zero-socket unit testing (`await app.fetch(req)`), plus seamless deployment to Native AOT (`web.serve_concurrent` / `web.serve_stream`) and WASI 0.2 (`wasmtime serve`).
+- Zero-socket unit testing (`await app.fetch(req)`), plus first-class deployment to Native AOT (`web.serve_concurrent` / `web.serve_stream`), **Wasmtime** (`wasmtime serve`), and **Fermyon Spin** (`spin up`) via standard `wasi:http/proxy@0.2.0`.
 
 ## Planned API Preview
 
@@ -51,6 +51,12 @@ fn build_app() -> michi.Router {
 ```bash
 shiki add michi --git https://github.com/ks250206/michi.git --tag v0.1.0
 ```
+
+## Deployment Targets
+
+- **Native AOT**: `shiki build --target native` (`web.serve_concurrent` / `web.serve_stream`, full `FileSystem` / `Database` / WebSocket support)
+- **Wasmtime (`wasi:http/proxy@0.2.0`)**: `shiki build --target wasip2 -o handler.wasm && wasmtime serve -S cli=n --addr 127.0.0.1:8080 handler.wasm`
+- **Fermyon Spin (`wasi:http/proxy@0.2.0`)**: mount `handler.wasm` as a `trigger.http` component (`route = "/..."`) and run `spin up`
 
 ## Documentation
 

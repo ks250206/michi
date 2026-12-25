@@ -13,7 +13,9 @@ Shiki 言語向けの軽量・型安全な非同期 HTTP ルーター／Web フ�
 1. **標準 `std.http` / `std.web` の上に薄く載せる**: 独自の HTTP パーサや独自ソケット実装は持たず、`http.Request` / `http.Response` / `web.serve_concurrent` / `web.serve_stream` をそのまま活かす。
 2. **非同期ファースト＋純粋同期サポート**: Shiki の並行モデル（`async` / `await` スタックレス・コルーチン＋マルチスレッド実行器、ADR 0351 / 0352）に合わせ、基本ハンドラは `async fn` とする。一方、ヘルスチェック等の純粋処理向けに同期ハンドラ用の薄いアダプタ（`get_sync` / `sync`）も用意する。
 3. **値セマンティクスと通信なしテスト**: ルーター構築は値指向のイミュータブル（またはビルダー連鎖）とし、ソケットを開かずに `await app.fetch(http.request("GET", "/..."))` で単体テストできる。
-4. **マルチターゲット互換**: Native AOT（`web.serve_concurrent` / `web.serve_stream`）・インタプリタ・WASI 0.2（`wasmtime serve`）のすべてで同じルーター定義を動かせることを目指す。
+4. **マルチターゲット互換（Native / Wasmtime / Fermyon Spin）**:
+   - Native AOT（`web.serve_concurrent` / `web.serve_stream`）・インタプリタ・**WASI 0.2 `wasi:http/proxy@0.2.0` ホスト（Wasmtime `wasmtime serve` / Fermyon Spin `spin up`）** のすべてで同じルーター定義を動かせることを第一級要件とする。
+   - `wasi:http/proxy@0.2.0` ワールドには `FileSystem` / `Environment` が存在しないため、**コアルーター・ミドルウェア基盤は `FileSystem` / `Environment` に一切依存させない**（静的ファイル配信など `FileSystem` 依存機能は独立モジュールとして分離する）。
 5. **型とエフェクトの明示性を活かす**: Shiki の `effects { ... }`・`Codec` トレイト・`invariant` / `newtype ... where ...`・網羅的 `match` を最大限に活かす。
 
 ---
@@ -174,11 +176,17 @@ struct CreateUser {
 
 ## 6. サーバー接続・ストリーミング・WebSocket
 
-### 6.1 サーバー起動
+### 6.1 サーバー起動と WASI 0.2（Wasmtime / Fermyon Spin）対応
 
-- **通常サーバー**: `michi.serve(server, app, options)` → 内部で `web.serve_concurrent`（および `web.serve_until_signal`）を駆動。
-- **ストリーミング／SSE（`shiki-lang#705` / ADR 0383）**: `michi.serve_stream(server, app, options)` で大容量アップロード／ダウンロード・SSE（`web.respond_events` / `web.send_event`）に対応。
-- **WASI 0.2**: `pub async fn handle(req: http.Request) -> Result[http.Response, String]` から `await app.fetch(req)` を 1 行呼ぶだけで `wasmtime serve` 対応。
+- **Native AOT / インタプリタ**:
+  - 通常サーバー: `michi.serve(server, app, options)` → 内部で `web.serve_concurrent`（および `web.serve_until_signal`）を駆動。
+  - ストリーミング／SSE（`shiki-lang#705` / ADR 0383）: `michi.serve_stream(server, app, options)` で大容量アップロード／ダウンロード・SSE（`web.respond_events` / `web.send_event`）に対応。
+- **Wasmtime（`wasmtime serve`）および Fermyon Spin（`spin up`）**:
+  - `shiki build --target wasip2 -o handler.wasm` が標準 `wasi:http/proxy@0.2.0`（`export wasi:http/incoming-handler@0.2.0`）コンポーネントを出力する。
+  - ゲスト側は `pub fn handle(req: http.Request) -> http.Response`（または `pub async fn handle(req: http.Request) -> Result[http.Response, String] effects { Async, ... }`）から `michi` のルーターを 1 行呼ぶだけでそのまま動作する。
+  - **Wasmtime**: `wasmtime serve -S cli=n --addr 127.0.0.1:8080 handler.wasm`
+  - **Fermyon Spin**: `spin.toml` で `[[trigger.http]] route = "/..."` に `source = "handler.wasm"` を割り当てて `spin up` で起動する（外向き通信を使う場合は `allowed_outbound_hosts` で許可）。
+  - **モジュール分離要件**: `wasi:http/proxy@0.2.0` には `FileSystem` / `Environment` が存在しない（`shiki-lang` ADR 0337 / ADR 0373）ため、`michi` コア（ルーター・グループ・ミドルウェア・JSON/Serde・認証・CORS 等）は `FileSystem` / `Environment` 非依存で構築し、`static_files` などの FS 依存機能はオプトインの別モジュール（例: `michi.static`）に分離する。
 
 ### 6.2 `shiki-lang` v0.11.0 拡張（`#763`）との連携予定
 
@@ -210,8 +218,8 @@ struct CreateUser {
 ### Phase 2 — 型付きハンドラ・ストリーミング・実用機能
 - [ ] `Codec` ベースの `post_json` / `put_json` / `patch_json`・`422` バリデーション変換ヘルパー
 - [ ] `web.serve_stream` 連携・SSE ヘルパー（`#705` / ADR 0383）
-- [ ] 静的ファイル配信ミドルウェア（トラバーサル防止・`ETag`・`Cache-Control`）
-- [ ] WASI 0.2 サンプル＆テスト
+- [ ] 静的ファイル配信ミドルウェア（トラバーサル防止・`ETag`・`Cache-Control`、コアとは別モジュール `michi.static` に分離して WASI 0.2 コア互換を維持）
+- [ ] WASI 0.2（`wasmtime serve`）および Fermyon Spin（`spin.toml` ＋ `spin up`）テンプレート・動作検証テストの追加
 
 ### Phase 3 — `shiki-lang` v0.11.0 連携
 - [ ] 同一ポート WebSocket ルート `router.ws(...)`（`#763`）
