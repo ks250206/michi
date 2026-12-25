@@ -236,6 +236,31 @@ let app = michi.router().on_with("POST", "/checkout", [guard], Checkout {})
 - リバースプロキシ配下でも、公開側のオリジンを末尾スラッシュや既定ポートなしで指定します。Host、Forwarded、X-Forwarded-Host からの推測は行いません。
 - Origin を送らない非ブラウザクライアントも拒否します。必要なら Cookie を使わない API に別の認証方式を設定してください。CSRF 保護はユーザー認証と組み合わせて使います。
 
+### セキュリティヘッダー
+
+`michi.router().use_mw(michi.secure_headers())` で通常応答、リダイレクト、エラー応答に次の既定値を補います。認証や CSRF 保護による早期応答にも適用するには、それらより先に登録してください。
+
+| ヘッダー | 設定フィールド | 既定値 |
+| --- | --- | --- |
+| X-Content-Type-Options | `content_type_options` | `nosniff` |
+| X-Frame-Options | `frame_options` | `DENY` |
+| Referrer-Policy | `referrer_policy` | `strict-origin-when-cross-origin` |
+| Content-Security-Policy | `content_security_policy` | 無効 |
+| Strict-Transport-Security | `strict_transport_security` | 無効 |
+
+各フィールドは `Some(value)` で既定値を変更し、`None` で追加を無効にします。ヘッダー名は大文字小文字を区別せず、ハンドラや内側のミドルウェアが設定済みの値を優先します。`None` でも既存の値は削除しません。ストリームで直接送信するヘッダーは送信側で設定してください。
+
+次は HTTPS で公開するサイトの例です。接続方式は自動判定しないため、HSTS は対象ホストを継続して HTTPS で運用できる場合だけ有効にしてください。
+
+```shiki
+let headers = michi.secure_headers_with(michi.SecureHeadersOptions {
+  content_security_policy: Some("default-src 'self'; frame-ancestors 'none'"),
+  strict_transport_security: Some("max-age=31536000"),
+  ..
+})?
+let app = michi.router().use_mw(headers).get_sync("/", Page {})
+```
+
 ## サーバーの選択
 
 | 入口 | 用途 |
