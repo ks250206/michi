@@ -1,0 +1,99 @@
+import michi
+import std.http
+
+struct Step {
+  name: String,
+  log: Mutex[Array[String]],
+}
+
+async fn record(log: Mutex[Array[String]], event: String) effects { Async } {
+  (await Mutex.with(log, fn(events: Array[String]) { (events.push(event), ()) })).unwrap()
+}
+
+impl michi.Middleware for Step {
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    await record(self.log, "+" + self.name)
+    if ctx.header("stop") == Some(self.name) {
+      return Ok(Some(http.empty(202)))
+    }
+    if ctx.header("fail") == Some(self.name) {
+      return Err(michi.Forbidden("blocked"))
+    }
+    Ok(None)
+  }
+  async fn after(self: Self, _ctx: michi.Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    await record(self.log, "-" + self.name)
+    res
+  }
+}
+
+struct Save { log: Mutex[Array[String]] }
+impl michi.Handler for Save {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    await record(self.log, "save")
+    if ctx.header("fail") == Some("save") {
+      return Err(michi.BadRequest("invalid"))
+    }
+    ctx.empty(http.StatusCreated)
+  }
+}
+
+struct Read {}
+impl michi.SyncHandler for Read {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, "read")
+  }
+}
+
+async fn events(req: http.Request, status: Int) -> Array[String] effects { Async, Clock, Network, Console } {
+  let empty: Array[String] = []
+  let log = (await Mutex.new(empty)).unwrap()
+  let users = michi.router().use_mw(Step { name: "group", log })
+    .on_with("POST", "/", [Step { name: "a", log }, Step { name: "b", log }], Save { log })
+    .get_sync("/", Read {})
+    .post_sync("/other", Read {})
+  let app = michi.router().group("/users", users).use_mw(Step { name: "root", log })
+  assert app.check().is_ok()
+  assert (await app.fetch(req)).status == status
+  (await Mutex.with(log, fn(xs: Array[String]) { (xs, xs) })).unwrap()
+}
+
+@test async fn route_layer_order_and_scope() effects { Async, Clock, Network, Console } {
+  let post = http.post("/users")
+  let all = ["+root", "+group", "+a", "+b", "save", "-b", "-a", "-group", "-root"]
+  assert (await events(post, 201)) == all
+  assert (await events(post.with_header("fail", "save"), 400)) == all
+  let stopped = ["+root", "+group", "+a", "+b", "-a", "-group", "-root"]
+  assert (await events(post.with_header("stop", "b"), 202)) == stopped
+  assert (await events(post.with_header("fail", "b"), 403)) == stopped
+  let others = ["+root", "+group", "-group", "-root"]
+  assert (await events(http.get("/users"), 200)) == others
+  assert (await events(http.post("/users/other"), 200)) == others
+}
+
+struct Mark { method: String }
+impl michi.Middleware for Mark {
+  async fn after(self: Self, ctx: michi.Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    res.with_header("x-layer", self.method + ctx.param_opt("id").unwrap_or("-"))
+  }
+}
+
+@test async fn route_layers_for_head_and_options() effects { Async, Clock, Network, Console } {
+  let sub = michi.router()
+    .on_sync_with("GET", "/:id", [Mark { method: "get" }], Read {})
+    .on_sync_with("POST", "/:id", [Mark { method: "post" }], Read {})
+  let app = michi.router().group("/docs", sub)
+  let head = await app.fetch(http.request("HEAD", "/docs/42"))
+  assert head.status == 200 && head.body.is_empty() && head.header("x-layer") == Some("get42")
+  let req = http.request("OPTIONS", "/docs/42")
+  let plain = await app.fetch(req)
+  assert plain.status == 204 && plain.header("x-layer").is_none()
+  assert plain.header("allow") == Some("GET, HEAD, POST")
+  for pair in [("POST", "post42"), ("HEAD", "get42")] {
+    let preflight = await app.fetch(req.with_header("access-control-request-method", pair.0))
+    assert preflight.status == 204 && preflight.header_values("x-layer") == [pair.1]
+  }
+  let explicit = app.on_sync_with("OPTIONS", "/docs/:id", [Mark { method: "options" }], Read {})
+  assert (await explicit.fetch(req)).header("x-layer") == Some("options42")
+  assert app.on_sync_with("GET", "/docs/:id", [], Read {}).check().is_err()
+}

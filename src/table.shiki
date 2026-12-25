@@ -87,8 +87,15 @@ impl[T] Table[T] {
   }
 
   pub fn select(self: Self, req: http.Request, peer: Option[String]) -> Selection[T] {
+    self.select_with_context(req, peer).0
+  }
+
+  // Middleware needs the requested method's captures even when an OPTIONS
+  // response is automatic. Keep the public Selection variants unchanged.
+  pub fn select_with_context(self: Self, req: http.Request, peer: Option[String]) -> (Selection[T], Context) {
+    let base = Context { req, params: [], remote_addr: peer, .. }
     if let Some(message) = self.problem {
-      return Rejected(Internal(message))
+      return (Rejected(Internal(message)), base)
     }
     // Commit to one host before path/method selection. A miss on a
     // registered host must never retry the default tree.
@@ -98,7 +105,7 @@ impl[T] Table[T] {
       let key = match host.request(req) {
         Ok(name) => name,
         Err(_) => {
-          return Rejected(BadRequest("invalid request authority"))
+          return (Rejected(BadRequest("invalid request authority")), base)
         },
       }
       if let Some(site) = self.hosts.get(key) {
@@ -109,16 +116,16 @@ impl[T] Table[T] {
     let parts = match trie.decode(http.path_only(req)) {
       Ok(values) => values,
       Err(message) => {
-        return Rejected(BadRequest(message))
+        return (Rejected(BadRequest(message)), base)
       },
     }
     let methods = match trie.try_lookup(tree, parts) {
       Ok(Some(found)) => found,
       Ok(None) => {
-        return Missing
+        return (Missing, base)
       },
       Err(message) => {
-        return Rejected(BadRequest(message))
+        return (Rejected(BadRequest(message)), base)
       },
     }
     let mut selected = methods.get(req.method)
@@ -126,8 +133,8 @@ impl[T] Table[T] {
     if selected.is_none() { selected = methods.get("*") }
     if let Some(index) = selected {
       let entry = entries[index]
-      let ctx = Context { req, params: trie.captures(entry.path, parts), remote_addr: peer, .. }
-      return Found(entry.target, ctx)
+      let ctx = Context { params: trie.captures(entry.path, parts), ..base }
+      return (Found(entry.target, ctx), ctx)
     }
     let mut allow = methods.keys().collect()
     if methods.get("GET").is_some() && methods.get("HEAD").is_none() { allow = allow.push("HEAD") }
@@ -139,11 +146,13 @@ impl[T] Table[T] {
       let mut index = methods.get(target)
       if target == "HEAD" && index.is_none() { index = methods.get("GET") }
       if let Some(i) = index {
-        return Automatic(res, Some(entries[i].target))
+        let entry = entries[i]
+        let ctx = Context { params: trie.captures(entry.path, parts), ..base }
+        return (Automatic(res, Some(entry.target)), ctx)
       }
-      return Automatic(res, None)
+      return (Automatic(res, None), base)
     }
-    Rejected(MethodNotAllowed(sorted))
+    (Rejected(MethodNotAllowed(sorted)), base)
   }
 
   // Resolve the cases that need no user dispatch for both fetch APIs.

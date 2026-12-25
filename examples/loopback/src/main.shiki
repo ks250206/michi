@@ -37,7 +37,8 @@ impl michi.Verifier for Locked {
 
 struct Feed {}
 impl michi.StreamHandler for Feed {
-  async fn stream(self: Self, _ctx: michi.Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network } {
+  async fn stream(self: Self, ctx: michi.Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network } {
+    assert michi.get_local(ctx.locals, peer_key()).unwrap().is_some()
     await michi.events(item, [http.server_event("hello")])
   }
 }
@@ -45,6 +46,7 @@ impl michi.StreamHandler for Feed {
 async fn client(addr: String) -> Result[Unit, String] effects { Async, Network } {
   let res = await web.request(addr, http.get("/peer"))?
   assert bytes.from_utf8(res.body)?.starts_with("127.0.0.1:")
+  assert await web.request(addr, http.get("/private"))?.status == 401
   assert (await WebSocket.connect(addr, "/private")).is_err()
   let events = await web.request(addr, http.get("/events"))?
   assert bytes.from_utf8(events.body)?.contains("data: hello")
@@ -61,10 +63,13 @@ async fn client(addr: String) -> Result[Unit, String] effects { Async, Network }
 
 async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
   let address = "127.0.0.1:18763"
-  let locked = michi.router().use_mw(michi.bearer_auth(Locked {})).ws("/", Echo {})
-  let peer = michi.router().use_mw(CapturePeer {}).get("/", Peer {})
-  let app = michi.router().group("/peer", peer).ws("/ws/:room", Echo {}).group("/private", locked).stream("GET", "/events", Feed {}).stream("GET", "/assets/*path", assets.Files { root: "public", cache_seconds: 60, .. })
-  let config = michi.ServeConfig { count: 7, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
+  let app = michi.router()
+    .on_with("GET", "/peer", [CapturePeer {}], Peer {})
+    .ws("/ws/:room", Echo {})
+    .ws_with("/private", [CapturePeer {}, michi.bearer_auth(Locked {})], Echo {})
+    .stream_with("GET", "/events", [CapturePeer {}], Feed {})
+    .stream("GET", "/assets/*path", assets.Files { root: "public", cache_seconds: 60, .. })
+  let config = michi.ServeConfig { count: 8, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
   let server = await web.listen_stream(address, web.stream_options())?
   defer {
     let _ = await Http.close(server)

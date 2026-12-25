@@ -60,6 +60,20 @@ Shiki では非同期関数型をフィールドに保存できません。各�
 - 未登録パスは 404、メソッドが合わない場合はソート済みの Allow ヘッダー付き 405 です。GET から HEAD を補い、HEAD の本文を除きます。未登録の OPTIONS には Allow 付き 204 を返します。
 - `group(prefix, sub)` と `nest` は子の `/` を prefix 自身に割り当てます。`use_mw` はそのルーター全体に適用されます。before は外から内、after は内から外へ進みます。途中で応答やエラーを返すと、その手前まで通過した層の after が実行されます。
 
+### ルート単位のミドルウェア
+
+`michi.router()` の `on_with(method, path, layers, handler)` は、指定したメソッドとパスだけに配列の順でミドルウェアを適用します。例えば次の構成では一覧は公開し、作成時だけ認証と入力検証を行います。
+
+```shiki
+let app = michi.router()
+  .get("/users", ListUsers {})
+  .on_with("POST", "/users", [michi.bearer_auth(Staff {}), Validate {}], CreateUser {})
+```
+
+- 同期ハンドラは `on_sync_with`、WebSocket は `ws_with(path, layers, handler)`、ストリームは `stream_with(method, path, layers, handler)` を使います。WebSocket の認証はアップグレード前に実行します。
+- 親、グループ、ルートの順で各層の `prepare_locals` と `before` を実行します。`after` は通過した層だけを逆順にたどります。
+- GET から補完した HEAD は GET の層を通ります。自動 OPTIONS は `Access-Control-Request-Method` があれば指定メソッドの層とパス引数を使い、なければルート固有の層を実行しません。明示的に登録した HEAD / OPTIONS はそのルートの層を使います。
+
 ### 正規表現でパラメータを絞り込む
 
 `:名前{正規表現}` を使うと、1セグメント全体が式に一致したときだけルートが選ばれます。`michi.router()` と `michi.table` の両方で使えます。

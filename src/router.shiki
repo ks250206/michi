@@ -49,6 +49,7 @@ pub enum Action {
 
 struct Route {
   action: Action,
+  group_layers: Array[dyn Middleware + Send + Sync],
   layers: Array[dyn Middleware + Send + Sync],
 }
 
@@ -64,7 +65,11 @@ pub fn router() -> Router {
 }
 
 fn register(app: Router, method: String, path: String, action: Action) -> Router {
-  let route = Route { action, layers: [] }
+  register_with(app, method, path, [], action)
+}
+
+fn register_with(app: Router, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], action: Action) -> Router {
+  let route = Route { action, group_layers: [], layers }
   Router { routes: app.routes.on(method, path, route), ..app }
 }
 
@@ -94,12 +99,24 @@ impl Router {
     let mut routes = self.routes
     for entry in sub.routes.entries {
       let route = entry.target
-      let target = Route { layers: sub.layers.concat(route.layers), ..route }
+      let target = Route { group_layers: sub.layers.concat(route.group_layers), ..route }
       routes = routes.on(entry.method, trie.mount(prefix, entry.path), target)
     }
     Router { routes, ..self }
   }
   pub fn nest(self: Self, prefix: String, sub: Router) -> Self { self.group(prefix, sub) }
+  pub fn on_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn Handler + Send + Sync) -> Self {
+    register_with(self, method, path, layers, Call(handler))
+  }
+  pub fn on_sync_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn SyncHandler + Send + Sync) -> Self {
+    register_with(self, method, path, layers, SyncCall(handler))
+  }
+  pub fn ws_with(self: Self, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn SocketHandler + Send + Sync) -> Self {
+    register_with(self, "GET", path, layers, Upgrade(handler))
+  }
+  pub fn stream_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn StreamHandler + Send + Sync) -> Self {
+    register_with(self, method, path, layers, Streaming(handler))
+  }
   pub fn on(self: Self, method: String, path: String, handler: dyn Handler + Send + Sync) -> Self {
     register(self, method, path, Call(handler))
   }
@@ -168,15 +185,20 @@ pub struct Plan {
 }
 
 fn select_route(app: Router, req: http.Request, peer: Option[String]) -> Plan {
-  let ctx = Context { req: req, params: [], remote_addr: peer, .. }
+  let (selected, ctx) = app.routes.select_with_context(req, peer)
   let base = Plan { ctx: ctx, action: app.missing, layers: app.layers, entered: 0, start: 0 }
   if app.routes.problem.is_some() {
     return Plan { layers: [], action: Failure(Internal("invalid router")), ..base }
   }
-  match app.routes.select(req, peer) {
+  match selected {
     table.Missing => base,
-    table.Found(route, bound) => Plan { ctx: bound, action: route.action, layers: app.layers.concat(route.layers), ..base },
-    table.Automatic(res, Some(route)) => Plan { action: Reply(res), layers: app.layers.concat(route.layers), ..base },
+    table.Found(route, _) => Plan { action: route.action, layers: app.layers.concat(route.group_layers).concat(route.layers), ..base },
+    table.Automatic(res, Some(route)) => {
+      // A plain OPTIONS describes the path, not a request for the GET handler.
+      let groups = app.layers.concat(route.group_layers)
+      let layers = if req.header("access-control-request-method").is_some() { groups.concat(route.layers) } else { groups }
+      Plan { action: Reply(res), layers, ..base }
+    },
     table.Automatic(res, None) => Plan { action: Reply(res), ..base },
     table.Rejected(error) => Plan { action: Failure(error), ..base },
   }
