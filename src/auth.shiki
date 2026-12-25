@@ -1,6 +1,8 @@
 module auth
 
 import std.jwt
+import std.http
+import std.bytes
 import context.{Context, Error, Locals, LocalKey, local_key, set_local, get_local, Unauthorized, Internal}
 import router.{Middleware}
 
@@ -64,5 +66,70 @@ impl Middleware for JwtAuth {
       Ok(claims) => set_local(ctx.locals, claims_key(), claims),
       Err(_) => Err(denied),
     }
+  }
+}
+
+pub trait BasicVerifier {
+  async fn verify(self: Self, username: String, password: String) -> Result[Bool, Error] effects { Async, Network, Clock }
+}
+
+pub struct BasicAuth {
+  challenge: String,
+  verifier: dyn BasicVerifier + Send + Sync,
+}
+
+pub fn basic_auth(realm: String, verifier: dyn BasicVerifier + Send + Sync) -> Result[BasicAuth, String] {
+  if realm.is_empty() {
+    return Err("empty Basic realm")
+  }
+  for c in realm.chars() {
+    if c.to_int() < 32 || c.to_int() > 126 {
+      return Err("expected printable ASCII Basic realm")
+    }
+  }
+  let quoted = realm.replace("\\", "\\\\").replace("\"", "\\\"")
+  Ok(BasicAuth { challenge: "Basic realm=\"" + quoted + "\", charset=\"UTF-8\"", verifier })
+}
+
+fn credentials(req: http.Request) -> Option[(String, String)] {
+  let fields = req.header_values("authorization")
+  if fields.len() != 1 {
+    return None
+  }
+  let (scheme, encoded) = fields[0].split_once(" ")?
+  if scheme.to_lower() != "basic" || encoded.is_empty() {
+    return None
+  }
+  let raw = bytes.from_base64(encoded).ok()?
+  if bytes.base64(raw).ok()? != encoded {
+    return None
+  }
+  for byte in raw {
+    if byte < 32 || byte == 127 {
+      return None
+    }
+  }
+  let pair = bytes.from_utf8(raw).ok()?.split_once(":")?
+  if pair.0.is_empty() {
+    return None
+  }
+  Some(pair)
+}
+
+impl Middleware for BasicAuth {
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Network, Clock } {
+    if let Some((username, password)) = credentials(ctx.req) {
+      let verifier = self.verifier
+      match await verifier.verify(username, password) {
+        Ok(true) => {
+          return Ok(None)
+        },
+        Ok(false) => (),
+        Err(_) => {
+          return Err(Internal("Basic verification failed"))
+        },
+      }
+    }
+    Ok(Some(http.empty(401).with_header("www-authenticate", self.challenge)))
   }
 }

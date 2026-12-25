@@ -1,0 +1,45 @@
+import michi
+import std.bytes
+import std.http
+
+struct Check {}
+impl michi.BasicVerifier for Check {
+  async fn verify(self: Self, username: String, password: String) -> Result[Bool, michi.Error] effects { Async } {
+    if username == "fault" {
+      return Err(michi.BadRequest(password))
+    }
+    Ok(username == "太郎" && password == "合言葉:続き")
+  }
+}
+
+struct Admin {}
+impl michi.SyncHandler for Admin {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.empty(http.StatusOk)
+  }
+}
+
+fn basic(value: String) -> String {
+  "bAsIc " + bytes.base64(bytes.utf8(value).unwrap()).unwrap()
+}
+
+@test async fn basic_challenge_and_utf8() effects { Async, Clock, Network, Console } {
+  assert michi.basic_auth("bad\r\nrealm", Check {}).is_err()
+  assert michi.basic_auth("", Check {}).is_err()
+  let guard = michi.basic_auth("team \"A\"", Check {}).unwrap()
+  let app = michi.router().on_sync_with("GET", "/admin", [guard], Admin {})
+  let req = http.get("/admin")
+  let valid = req.with_header("Authorization", basic("太郎:合言葉:続き"))
+  assert (await app.fetch(valid)).status == 200
+  let mut invalid = [req, valid.with_header("authorization", basic("太郎:合言葉:続き"))]
+  for value in ["", "Bearer abc", "Basic !!!!", "Basic /zph", basic("no-colon"), basic(":empty"), basic("太郎:違う"), basic("a:b\nc")] {
+    invalid = invalid.push(req.with_header("authorization", value))
+  }
+  for bad in invalid {
+    let res = await app.fetch(bad)
+    assert res.status == 401 && res.body.is_empty()
+    assert res.header_values("WWW-Authenticate") == ["Basic realm=\"team \\\"A\\\"\", charset=\"UTF-8\""]
+  }
+  let fault = await app.fetch(req.with_header("authorization", basic("fault:private")))
+  assert fault.status == 500 && bytes.from_utf8(fault.body) == Ok("Internal Server Error")
+}

@@ -211,6 +211,19 @@ let app = michi.router().on_with("GET", "/account", [auth], Account {})
 - ハンドラから `michi.verified_claims(ctx)?` で `Option[jwt.Claims]` を取得できます。未適用のルートでは `None` です。`michi.jwt.claims` は内部用のキー名です。
 - 認証情報が欠落・重複・無効の場合は 401 です。応答に検証の詳細を含めません。Authorization、トークン、鍵、クレームをログに出さないでください。[検証例](tests/jwt.shiki)ではテスト専用の鍵を使用しています。
 
+### Basic 認証
+
+TLS を終端するサーバーで、`BasicVerifier.verify(username, password)` を実装した検証サービスを渡します。次の例では HTTPS の管理画面だけを保護します。
+
+```shiki
+let auth = michi.basic_auth("Admin", password_service)?
+let app = michi.router().on_with("GET", "/admin", [auth], Dashboard {})
+```
+
+- `realm` は空でない印字可能な ASCII です。資格情報は標準 Base64 の UTF-8 とし、最初のコロンで区切ります。ユーザー名は空にできません。パスワードにはコロンや日本語を使えます。
+- 欠落、重複、不正形式、`Ok(false)` は 401 と `WWW-Authenticate: Basic realm="Admin", charset="UTF-8"` を返します。検証サービスのエラーは詳細を伏せて 500 にします。
+- Base64 では通信内容を秘匿できません。必ず HTTPS で運用し、リバースプロキシとアプリのログから Authorization、ユーザー名、パスワードを除外してください。検証には既存のパスワード検証サービスを利用してください。
+
 ## サーバーの選択
 
 | 入口 | 用途 |
