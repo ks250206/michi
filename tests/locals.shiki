@@ -1,0 +1,116 @@
+import michi
+import std.http
+import std.bytes
+
+pub struct User {
+  pub name: String,
+  pub staff: Bool,
+}
+
+fn encode_user(value: User) -> Result[String, String] { Json.encode(value) }
+fn decode_user(raw: String) -> Result[User, String] { Json.decode(raw) }
+
+fn user_key() -> michi.LocalKey[User] { michi.local_key("auth.user", encode_user, decode_user) }
+fn trace_key() -> michi.LocalKey[String] { michi.string_key("trace.id") }
+
+struct Trace {}
+impl michi.Middleware for Trace {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    michi.set_local(ctx.locals, trace_key(), ctx.param("id")?)
+  }
+  async fn after(self: Self, ctx: michi.Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    let trace = michi.get_local(ctx.locals, trace_key()).unwrap().unwrap()
+    let name = match michi.get_local(ctx.locals, user_key()).unwrap() {
+      Some(user) => user.name,
+      None => "guest",
+    }
+    res.with_header("x-trace", trace).with_header("x-user", name)
+  }
+}
+
+struct Authenticate {}
+impl michi.Middleware for Authenticate {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    let trace = michi.get_local(ctx.locals, trace_key())?.unwrap()
+    match ctx.bearer_token() {
+      Some("test") => michi.set_local(ctx.locals, user_key(), User { name: "staff-" + trace, staff: true }),
+      Some(_) => Err(michi.Unauthorized("invalid token")),
+      None => Ok(ctx.locals),
+    }
+  }
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    assert michi.get_local(ctx.locals, user_key())?.is_some() == ctx.bearer_token().is_some()
+    if ctx.header("stop").is_some() {
+      return Ok(Some(http.empty(204)))
+    }
+    if ctx.header("deny").is_some() {
+      return Err(michi.Forbidden("denied"))
+    }
+    Ok(None)
+  }
+  async fn after(self: Self, _ctx: michi.Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    res.with_header("x-entered", "yes")
+  }
+}
+
+struct Profile {}
+impl michi.Handler for Profile {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    if ctx.header("fail").is_some() {
+      return Err(michi.Internal("failed"))
+    }
+    let Some(user) = michi.get_local(ctx.locals, user_key())? else {
+      return ctx.text(http.StatusOk, "guest")
+    }
+    assert user.staff
+    ctx.text(http.StatusOk, user.name)
+  }
+}
+
+fn app() -> michi.Router {
+  let child = michi.router().use_mw(Authenticate {}).get("/:id", Profile {})
+  let parent = michi.router().use_mw(Trace {}).group("/profile", child)
+  michi.router().group("/api", parent)
+}
+
+@test async fn request_locals_are_isolated() effects { Async, Clock, Network, Console } {
+  let routes = app()
+  let a = http.get("/api/profile/a").with_header("authorization", "Bearer test")
+  let b = http.get("/api/profile/b").with_header("authorization", "Bearer test")
+  let pair = await Task.join(routes.fetch(a), routes.fetch(b))
+  for i in 0..<2 {
+    let id = if i == 0 { "a" } else { "b" }
+    assert pair[i].status == 200
+    assert bytes.from_utf8(pair[i].body) == Ok("staff-" + id)
+    assert pair[i].header("x-user") == Some("staff-" + id)
+    assert pair[i].header("x-trace") == Some(id)
+  }
+  let next = await routes.fetch(http.get("/api/profile/a").with_header("auth.user", "untrusted"))
+  assert bytes.from_utf8(next.body) == Ok("guest")
+  assert next.header("x-user") == Some("guest")
+}
+
+@test async fn after_sees_locals_on_short_circuit() effects { Async, Clock, Network, Console } {
+  let routes = app()
+  let req = http.get("/api/profile/x").with_header("authorization", "Bearer test")
+  for pair in [("stop", 204), ("deny", 403), ("fail", 500)] {
+    let res = await routes.fetch(req.with_header(pair.0, "yes"))
+    assert res.status == pair.1
+    assert res.header("x-trace") == Some("x")
+    assert res.header("x-user") == Some("staff-x")
+    assert res.header("x-entered").is_some() == (pair.0 == "fail")
+  }
+  let bad = await routes.fetch(http.get("/api/profile/y").with_header("authorization", "Bearer invalid"))
+  assert bad.status == 401 && bad.header("x-trace") == Some("y")
+  assert bad.header("x-user") == Some("guest") && bad.header("x-entered").is_none()
+}
+
+@test fn typed_local_keys() {
+  let ctx = michi.Context { req: http.get("/"), params: [], remote_addr: None, .. }
+  let key = michi.int_key("counter")
+  let locals = michi.set_local(ctx.locals, key, 42).unwrap()
+  assert michi.get_local(ctx.locals, key).unwrap() == None
+  assert michi.get_local(locals, key).unwrap() == Some(42)
+  assert michi.set_local(locals, key, 7).is_err()
+  assert michi.get_local(locals, michi.bool_key("counter")).is_err()
+}

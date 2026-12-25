@@ -130,6 +130,45 @@ async fn dispatch(_page: Page, ctx: table.StateContext[Config]) -> Result[http.R
 - 状態が不要な場合、既存の `michi.router()`、`michi.Context`、`table.fetch` に変更は必要ありません。移行する場合は `table.fetch` を `table.fetch_with_state` に、ハンドラの引数を `table.Context` から `table.StateContext[Config]` に変更し、以前の `ctx.param(...)` などは `ctx.request.param(...)` と書きます。ハンドラが異なる状態型を要求すると `shiki check` でエラーになります。
 - ストリームを直接扱う場合、`app.select(req, peer)` はハンドラを呼ぶときに `Ok((target, ctx))` を返します。自動 OPTIONS や 404 など、送信できる応答が確定した場合は `Err(reply)` を返します。
 
+## リクエスト単位で値を共有する
+
+`michi.router()` のミドルウェアで `prepare_locals` を実装すると、親グループで設定した値を子ルートのミドルウェア、ハンドラ、エラーハンドラ、通過済みの層の `after` から参照できます。例えば、接続元を一度取り出して同じリクエスト内で使えます。
+
+```shiki
+import michi
+import std.http
+
+fn peer_key() -> michi.LocalKey[String] { michi.string_key("transport.peer") }
+
+struct CapturePeer {}
+impl michi.Middleware for CapturePeer {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    let Some(peer) = ctx.remote_addr else { return Ok(ctx.locals) }
+    michi.set_local(ctx.locals, peer_key(), peer)
+  }
+}
+
+struct Peer {}
+impl michi.Handler for Peer {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let peer = michi.get_local(ctx.locals, peer_key())?
+    ctx.text(http.StatusOk, peer.unwrap_or("unknown"))
+  }
+}
+
+@test async fn local_peer() effects { Async, Clock, Network, Console } {
+  let app = michi.router().use_mw(CapturePeer {}).get("/", Peer {})
+  let res = await app.fetch_from(http.get("/"), Some("127.0.0.1:80"))
+  assert res.status == 200
+}
+```
+
+- `ctx.locals` はリクエストごとに空から始まります。`set_local` は値を追加した新しい `Locals` を返します。複数の値を渡すときは直前の戻り値に追加してください。`get_local` は未設定なら `Ok(None)`、設定済みなら `Ok(Some(value))` を返します。
+- キーは名前で識別します。機能ごとに名前を分け、同じキーの生成関数を読み書きに使ってください。同じ名前への二重書き込みと変換失敗は `Internal` エラーです。キーの型と書き込む値の型が違う場合はコンパイル時に検出します。
+- `String`、`Int`、`Bool` 用のキーはそれぞれ `string_key`、`int_key`、`bool_key` で作ります。認証済みユーザーなど独自の型には `michi.local_key("auth.user", encode_user, decode_user)` で文字列への変換関数と復元関数を渡します。[Shiki #785](https://github.com/ks250206/shiki-lang/issues/785) の影響を避けるため、JSON 変換は具体的な型ごとに行います。[ユーザー情報と並行リクエストの例](tests/locals.shiki)を参照してください。
+- 各層で `prepare_locals`、`before` の順に実行します。`before` が早期応答やエラーを返した場合も、その層で設定済みの値は外側の `after` から読めます。`prepare_locals` が失敗した場合は直前の層までの値を保ちます。どちらも処理を止めた層自身の `after` は呼びません。
+- 既存のミドルウェアは変更不要です。`Context` を直接生成する場合は `michi.Context { req, params: [], remote_addr: None, .. }` のように末尾の `..` で `locals` を初期化します。`michi.table` でも同じキーと読み書き関数が使えます。こちらは `dispatch` 内で明示的に値を渡します。
+
 ## 入力とエラー
 
 `Context` は `req`、`params`、`remote_addr` と、`param_int`、`query_param`、`header`、`cookie`、`bearer_token`、`text_body`、`form` を提供します。応答には `ctx.text`、`ctx.html`、`ctx.redirect`、`ctx.empty`、`michi.json` を使えます。

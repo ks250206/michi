@@ -2,7 +2,7 @@ module router
 
 import std.http
 import std.web
-import context.{Context, Error, Internal, NotFound, default_error}
+import context.{Context, Locals, Error, Internal, NotFound, default_error}
 import trie
 import table
 
@@ -23,6 +23,9 @@ pub trait StreamHandler {
 }
 
 pub trait Middleware {
+  async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock, Network, Console } {
+    Ok(ctx.locals)
+  }
   async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock, Network, Console } {
     Ok(None)
   }
@@ -165,7 +168,7 @@ pub struct Plan {
 }
 
 fn select_route(app: Router, req: http.Request, peer: Option[String]) -> Plan {
-  let ctx = Context { req: req, params: [], remote_addr: peer }
+  let ctx = Context { req: req, params: [], remote_addr: peer, .. }
   let base = Plan { ctx: ctx, action: app.missing, layers: app.layers, entered: 0, start: 0 }
   if app.routes.problem.is_some() {
     return Plan { layers: [], action: Failure(Internal("invalid router")), ..base }
@@ -186,6 +189,12 @@ pub async fn prepare(app: Router, req: http.Request, peer: Option[String]) -> Pl
   }
   plan.start = (await Clock.monotonic_nanos()).unwrap_or(0)
   for layer in plan.layers {
+    match await layer.prepare_locals(plan.ctx) {
+      Ok(locals) => { plan.ctx = Context { locals, ..plan.ctx } },
+      Err(error) => {
+        return Plan { action: Failure(error), ..plan }
+      },
+    }
     match await layer.before(plan.ctx) {
       Ok(None) => { plan.entered += 1 },
       Ok(Some(reply)) => {

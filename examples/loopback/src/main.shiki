@@ -4,10 +4,19 @@ import std.http
 import std.web
 import std.bytes
 
+fn peer_key() -> michi.LocalKey[String] { michi.string_key("transport.peer") }
+
+struct CapturePeer {}
+impl michi.Middleware for CapturePeer {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    michi.set_local(ctx.locals, peer_key(), ctx.remote_addr.unwrap_or("missing"))
+  }
+}
+
 struct Peer {}
 impl michi.Handler for Peer {
   async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
-    ctx.text(http.StatusOk, ctx.remote_addr.unwrap_or("missing"))
+    ctx.text(http.StatusOk, michi.get_local(ctx.locals, peer_key())?.unwrap_or("missing"))
   }
 }
 
@@ -53,7 +62,8 @@ async fn client(addr: String) -> Result[Unit, String] effects { Async, Network }
 async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
   let address = "127.0.0.1:18763"
   let locked = michi.router().use_mw(michi.bearer_auth(Locked {})).ws("/", Echo {})
-  let app = michi.router().get("/peer", Peer {}).ws("/ws/:room", Echo {}).group("/private", locked).stream("GET", "/events", Feed {}).stream("GET", "/assets/*path", assets.Files { root: "public", cache_seconds: 60, .. })
+  let peer = michi.router().use_mw(CapturePeer {}).get("/", Peer {})
+  let app = michi.router().group("/peer", peer).ws("/ws/:room", Echo {}).group("/private", locked).stream("GET", "/events", Feed {}).stream("GET", "/assets/*path", assets.Files { root: "public", cache_seconds: 60, .. })
   let config = michi.ServeConfig { count: 7, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
   let server = await web.listen_stream(address, web.stream_options())?
   defer {

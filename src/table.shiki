@@ -3,7 +3,7 @@ module table
 import std.http
 import trie
 import host
-pub import context.{Context, Error, default_error, json, json_body, with_json}
+pub import context.{Context, Locals, LocalKey, local_key, string_key, int_key, bool_key, set_local, get_local, Error, default_error, json, json_body, with_json}
 import context.{BadRequest, MethodNotAllowed, NotFound, Internal}
 
 pub struct Entry[T] {
@@ -126,7 +126,7 @@ impl[T] Table[T] {
     if selected.is_none() { selected = methods.get("*") }
     if let Some(index) = selected {
       let entry = entries[index]
-      let ctx = Context { req, params: trie.captures(entry.path, parts), remote_addr: peer }
+      let ctx = Context { req, params: trie.captures(entry.path, parts), remote_addr: peer, .. }
       return Found(entry.target, ctx)
     }
     let mut allow = methods.keys().collect()

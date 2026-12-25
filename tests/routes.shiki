@@ -79,7 +79,7 @@ fn app() -> michi.Router {
 
 @test fn context_values() {
   let req = http.get("/users/42?page=3").with_header("cookie", "a=1; b=2").with_header("authorization", "bearer test")
-  let ctx = michi.Context { req, params: [("id", "42")], remote_addr: None }
+  let ctx = michi.Context { req, params: [("id", "42")], remote_addr: None, .. }
   assert ctx.param_int("id").unwrap() == 42
   assert ctx.param_int("other").is_err()
   assert ctx.bearer_token() == Some("test")

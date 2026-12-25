@@ -84,9 +84,12 @@ let app = michi.router()
 pub struct Context {
   pub req: http.Request,
   pub params: Array[(String, String)],
-  pub remote_addr: Option[String], // shiki-lang#763 導入後に自動設定
+  pub remote_addr: Option[String],
+  pub locals: Locals, // リクエストごとに初期化
 }
 ```
+
+[リクエスト単位の共有値](README.md#リクエスト単位で値を共有する) は各層の `prepare_locals` で更新し、同一リクエストの後続処理と `after` に渡す。
 
 主なメソッド:
 - **パラメータ**: `ctx.param("id") -> Result[String, Error]`、`ctx.param_int("id") -> Result[Int, Error]`

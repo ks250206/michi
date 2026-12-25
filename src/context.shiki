@@ -46,7 +46,7 @@ fn input[T](result: Result[T, String]) -> Result[T, Error] {
   }
 }
 
-fn output(result: Result[http.Response, String]) -> Result[http.Response, Error] {
+fn output[T](result: Result[T, String]) -> Result[T, Error] {
   match result {
     Ok(value) => Ok(value),
     Err(message) => Err(Internal(message)),
@@ -62,10 +62,56 @@ fn find(pairs: Array[(String, String)], name: String) -> Option[String] {
   None
 }
 
+// Keep the conversion functions concrete at the call site. The compiler
+// need not resolve a generic Codec or an associated function across modules.
+pub struct LocalKey[T] {
+  name: String,
+  encode: fn(T) -> Result[String, String],
+  decode: fn(String) -> Result[T, String],
+}
+
+pub fn local_key[T](name: String, encode: fn(T) -> Result[String, String], decode: fn(String) -> Result[T, String]) -> LocalKey[T] {
+  LocalKey { name, encode, decode }
+}
+
+pub fn string_key(name: String) -> LocalKey[String] {
+  local_key(name, fn(s: String) { Json.encode(s) }, fn(raw: String) -> Result[String, String] { Json.decode(raw) })
+}
+
+pub fn int_key(name: String) -> LocalKey[Int] {
+  local_key(name, fn(n: Int) { Json.encode(n) }, fn(raw: String) -> Result[Int, String] { Json.decode(raw) })
+}
+
+pub fn bool_key(name: String) -> LocalKey[Bool] {
+  local_key(name, fn(b: Bool) { Json.encode(b) }, fn(raw: String) -> Result[Bool, String] { Json.decode(raw) })
+}
+
+pub struct Locals {
+  values: Map[String, String],
+}
+
+pub fn set_local[T](locals: Locals, key: LocalKey[T], value: T) -> Result[Locals, Error] {
+  if locals.values.get(key.name).is_some() {
+    return Err(Internal("request local already set: " + key.name))
+  }
+  let encode = key.encode
+  let raw = output(encode(value))?
+  Ok(Locals { values: locals.values.insert(key.name, raw) })
+}
+
+pub fn get_local[T](locals: Locals, key: LocalKey[T]) -> Result[Option[T], Error] {
+  let Some(raw) = locals.values.get(key.name) else {
+    return Ok(None)
+  }
+  let decode = key.decode
+  Ok(Some(output(decode(raw))?))
+}
+
 pub struct Context {
   pub req: http.Request,
   pub params: Array[(String, String)],
   pub remote_addr: Option[String],
+  pub locals: Locals = Locals { values: Map.new() },
 }
 
 impl Context {

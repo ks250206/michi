@@ -1,0 +1,8 @@
+import michi
+import std.http
+
+fn main() {
+  let ctx = michi.Context { req: http.get("/"), params: [], remote_addr: None, .. }
+  let count = michi.int_key("count")
+  let _ = michi.set_local(ctx.locals, count, "not an integer")
+}
