@@ -23,3 +23,11 @@ gzip の既定は 1024 バイト以上のテキスト、JSON、JavaScript、XML�
 - 保存対象は Cache-Control に public を明示した 200 応答です。認証、Cookie、Set-Cookie、private、no-store、no-cache、Vary: *、範囲・条件付き要求などは除外します。s-maxage または max-age が短ければ TTL を短縮します。
 - キーはクエリ込みのパスと全ヘッダー（順序、重複を含む）の SHA-256 です。Vary に列挙されない差異でもミスします。ルートやアプリごとにストアを分けてください。
 - [例](../tests/caching.shiki) の `await cache.invalidate(req)` で一致するバリアントを削除します。メモリ版は std.cache の TTL と LRU を使用します。`caching.shared(ttl, store)` では Store を差し替えられます。時刻はプロセス内の単調時計です。
+
+## リクエスト ID と期限
+
+[設定と並行実行の例](../tests/trace_timeout.shiki)。`use_mw(await michi.request_id()?).use_mw(michi.logger())` を最初に登録してください。ID は `michi.trace_id(ctx)`、アクセスログ先頭、X-Request-Id 応答ヘッダーで共通です。既定は時刻とインスタンス内の連番です。認証には使えません。
+
+`request_id_with("X-Trace-Id", true, generator)` で生成器とヘッダーを設定できます。外部 ID は、信頼するプロキシが上書きする環境でのみ true にします。ASCII 英数字、ピリオド、ハイフン、アンダースコアの 1〜64 文字を 1 件だけ受け入れ、それ以外は生成し直します。
+
+`michi.timeout(500, http.empty(504))?` はバッファ型の非同期 Handler 呼び出しに対するミリ秒の期限です。最短の設定が優先され、同値なら外側を採用します。Task.timeout がタスクをキャンセルし、応答は通常の after を通ります。リソース解放は defer に置き、完了した外部書き込みは個別に扱ってください。同期計算の強制停止、本文受信やミドルウェアの時間制限には使えません。サーバー側の response_timeout_ms は要求全体の独立した上限で、先に切れる場合はカスタム応答を保証できません。送信開始後の二重応答を防ぐため、直接送信する SSE、WebSocket は対象外です。

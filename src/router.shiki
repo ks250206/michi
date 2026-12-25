@@ -22,7 +22,24 @@ pub trait StreamHandler {
   async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem }
 }
 
+pub struct Deadline {
+  ms: Int,
+  response: http.Response,
+}
+
+pub fn timeout(ms: Int, response: http.Response) -> Result[Deadline, String] {
+  if ms < 1 {
+    return Err("non-positive timeout")
+  }
+  Ok(Deadline { ms, response })
+}
+
+impl Middleware for Deadline {
+  fn deadline(self: Self) -> Option[Deadline] { Some(self) }
+}
+
 pub trait Middleware {
+  fn deadline(self: Self) -> Option[Deadline] { None }
   fn needs_body(self: Self) -> Bool { false }
   async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock, Network, Console } {
     Ok(ctx.locals)
@@ -255,10 +272,26 @@ pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, 
   plan
 }
 
+async fn execute(plan: Plan, handler: dyn Handler + Send + Sync) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
+  let mut limit: Option[Deadline] = None
+  for layer in plan.layers {
+    if let Some(d) = layer.deadline() {
+      if limit.is_none() || d.ms < limit.unwrap().ms { limit = Some(d) }
+    }
+  }
+  let Some(d) = limit else {
+    return await handler.handle(plan.ctx)
+  }
+  match await Task.timeout(d.ms, handler.handle(plan.ctx)) {
+    Ok(result) => result,
+    Err(_) => Ok(d.response),
+  }
+}
+
 pub async fn finish(app: Router, plan: Plan) -> http.Response effects { Async, Clock, Network, Console } {
   let ctx = plan.ctx
   let outcome = match plan.action {
-    Call(handler) => await handler.handle(ctx),
+    Call(handler) => await execute(plan, handler),
     SyncCall(handler) => handler.respond(ctx),
     Reply(response) => Ok(response),
     Failure(error) => Err(error),

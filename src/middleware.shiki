@@ -3,6 +3,7 @@ module middleware
 import context.{Context, Error, Internal, HttpError, Unauthorized}
 import router.{Middleware}
 import std.http
+import tracing.{trace_id}
 
 pub struct Cors {
   options: http.CorsOptions,
@@ -58,7 +59,7 @@ pub fn logger() -> Logger { Logger {} }
 
 impl Middleware for Logger {
   async fn after(self: Self, ctx: Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async, Console } {
-    println(ctx.remote_addr.unwrap_or("-") + " " + ctx.req.method + " " + http.path_only(ctx.req) + " " + res.status.to_string() + " " + elapsed_ns.to_string() + "ns")
+    println(trace_id(ctx).unwrap_or("-") + " " + ctx.remote_addr.unwrap_or("-") + " " + ctx.req.method + " " + http.path_only(ctx.req) + " " + res.status.to_string() + " " + elapsed_ns.to_string() + "ns")
     res
   }
 }

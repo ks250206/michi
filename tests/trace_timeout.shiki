@@ -1,0 +1,54 @@
+import michi
+import std.http
+import std.bytes
+
+struct Echo {}
+impl michi.Handler for Echo {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock } {
+    if ctx.req.path == "/fail" {
+      return Err(michi.Internal("error"))
+    }
+    if ctx.req.path == "/slow" {
+      let _ = await Task.sleep(100)
+    }
+    ctx.text(http.StatusOk, michi.trace_id(ctx).unwrap_or("-"))
+  }
+}
+struct Fixed {}
+impl michi.IdGenerator for Fixed {
+  async fn generate(self: Self) -> Result[String, String] effects { Async } { Ok("local") }
+}
+
+@test async fn trace_requests() effects { Async, Clock, Network, Console } {
+  let app = michi.router().use_mw((await michi.request_id()).unwrap()).use_mw(michi.logger())
+    .get("/", Echo {}).get("/fail", Echo {}).on_with("POST", "/", [michi.basic_auth("admin", No {}).unwrap()], Echo {})
+  let req = http.get("/").with_header("X-Request-Id", "external")
+  let responses = await Task.join(app.fetch(req), app.fetch(req))
+  assert responses[0].body != responses[1].body
+  for res in responses {
+    let value = bytes.from_utf8(res.body).unwrap()
+    assert value != "external" && res.header_values("x-request-id") == [value]
+  }
+  for (r, code) in [(http.get("/fail"), 500), (http.get("/missing"), 404), (http.post("/"), 401)] {
+    let res = await app.fetch(r)
+    assert res.status == code && res.header("x-request-id").is_some()
+  }
+  let trusted = michi.router().use_mw(michi.request_id_with("X-Trace-Id", true, Fixed {}).unwrap()).get("/", Echo {})
+  for (id, want) in [("abc-123", "abc-123"), ("bad value", "local"), ("", "local")] {
+    assert (await trusted.fetch(req.with_header("x-trace-id", id))).header("x-trace-id") == Some(want)
+  }
+}
+struct No {}
+impl michi.BasicVerifier for No {
+  async fn verify(self: Self, _u: String, _p: String) -> Result[Bool, michi.Error] effects { Async } { Ok(false) }
+}
+
+@test async fn trace_deadline() effects { Async, Clock, Network, Console } {
+  let short = michi.timeout(5, http.empty(504)).unwrap()
+  let long = michi.timeout(1000, http.empty(503)).unwrap()
+  let group = michi.router().use_mw(long).get("/", Echo {}).on_with("GET", "/slow", [short], Echo {})
+  assert (await group.fetch(http.get("/"))).status == 200
+  assert (await group.fetch(http.get("/slow"))).status == 504
+  let parent = michi.router().use_mw(short).group("", michi.router().use_mw(long).get("/slow", Echo {}))
+  assert (await parent.fetch(http.get("/slow"))).status == 504
+}

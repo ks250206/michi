@@ -65,9 +65,9 @@ async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console
   let address = "127.0.0.1:18763"
   let app = michi.router()
     .on_with("GET", "/peer", [CapturePeer {}], Peer {})
-    .ws("/ws/:room", Echo {})
+    .ws_with("/ws/:room", [michi.timeout(1, http.empty(504))?], Echo {})
     .ws_with("/private", [CapturePeer {}, michi.bearer_auth(Locked {})], Echo {})
-    .stream_with("GET", "/events", [CapturePeer {}], Feed {})
+    .stream_with("GET", "/events", [michi.timeout(1, http.empty(504))?, CapturePeer {}], Feed {})
     .stream("GET", "/assets/*path", assets.Files { root: "public", cache_seconds: 60, .. })
   let config = michi.ServeConfig { count: 8, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
   let server = await web.listen_stream(address, web.stream_options())?
