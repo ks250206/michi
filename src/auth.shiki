@@ -1,0 +1,68 @@
+module auth
+
+import std.jwt
+import context.{Context, Error, Locals, LocalKey, local_key, set_local, get_local, Unauthorized, Internal}
+import router.{Middleware}
+
+// The server pins one algorithm and the corresponding key material.
+pub enum JwtKey {
+  Hs256Key(Array[Int]),
+  Ed25519Key(Array[Int]),
+  Rs256Key(Array[Int], Array[Int]),
+  Es256Key(Array[Int]),
+}
+
+pub struct JwtOptions {
+  pub issuer: String,
+  pub audience: String,
+  pub leeway_secs: Int = 0,
+  pub require_exp: Bool = true,
+}
+
+pub struct JwtAuth {
+  key: JwtKey,
+  options: JwtOptions,
+}
+
+pub fn jwt_auth(key: JwtKey, options: JwtOptions) -> JwtAuth {
+  JwtAuth { key, options }
+}
+
+fn encode_claims(value: jwt.Claims) -> Result[String, String] { Json.encode(value) }
+fn decode_claims(raw: String) -> Result[jwt.Claims, String] { Json.decode(raw) }
+fn claims_key() -> LocalKey[jwt.Claims] {
+  local_key("michi.jwt.claims", encode_claims, decode_claims)
+}
+
+pub fn verified_claims(ctx: Context) -> Result[Option[jwt.Claims], Error] {
+  get_local(ctx.locals, claims_key())
+}
+
+impl Middleware for JwtAuth {
+  async fn prepare_locals(self: Self, ctx: Context) -> Result[Locals, Error] effects { Async, Clock } {
+    let denied = Unauthorized("Unauthorized")
+    let token = ctx.bearer_token().ok_or(denied)?
+    let now = match await Clock.now_millis() {
+      Ok(ms) => ms / 1000,
+      Err(_) => {
+        return Err(Internal("clock unavailable"))
+      },
+    }
+    let opts = self.options
+    let checks = jwt.VerifyOptions {
+      now, expected_iss: Some(opts.issuer), expected_aud: Some(opts.audience),
+      require_exp: opts.require_exp, leeway_secs: opts.leeway_secs,
+      reject_future_iat: false, max_age_secs: None,
+    }
+    let verified = match self.key {
+      Hs256Key(key) => jwt.verify_hs256(key, token, checks),
+      Ed25519Key(key) => jwt.verify_ed25519(key, token, checks),
+      Rs256Key(n, e) => jwt.verify_rs256(n, e, token, checks),
+      Es256Key(key) => jwt.verify_es256(key, token, checks),
+    }
+    match verified {
+      Ok(claims) => set_local(ctx.locals, claims_key(), claims),
+      Err(_) => Err(denied),
+    }
+  }
+}

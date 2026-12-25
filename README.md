@@ -194,6 +194,23 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 - `cors(http.cors_options(origin))` を `bearer_auth(verifier)` より先に登録すると、プリフライトを認証前に処理できます。`logger()` は接続元、メソッド、クエリを除いたパス、ステータス、経過時間を記録します。
 - `await michi.rate_limit(60, 60000)?` は IP ごとの固定時間枠を使います。ポートや転送ヘッダーはキーに含めません。1枠に最大256個の IP を保持し、上限後の新規 IP は 429、接続元のない要求は 500 にします。テストでは `fetch_from(req, Some("127.0.0.1:1234"))` を使えます。
 
+## 認証とブラウザ向け保護
+
+### JWT
+
+`jwt_auth` は `std.jwt` で Bearer トークンを検証します。鍵はサーバー側で管理し、ルートごとに検証方式を固定します。
+
+```shiki
+let policy = michi.JwtOptions { issuer: "https://issuer.example", audience: "api", .. }
+let auth = michi.jwt_auth(michi.Ed25519Key(public_key), policy)
+let app = michi.router().on_with("GET", "/account", [auth], Account {})
+```
+
+- `Hs256Key(secret)`（32バイト以上）、`Ed25519Key(public_key)`、`Rs256Key(n, e)`、`Es256Key(public_key)` の鍵材料はバイト列です。トークンの `alg` に応じて方式を切り替えることはありません。
+- `iss` と `aud` は必須です。現在の UTC 時刻と `exp`、指定されていれば `nbf` を比較します。`require_exp` は既定で true、`leeway_secs` は既定で 0 秒です。
+- ハンドラから `michi.verified_claims(ctx)?` で `Option[jwt.Claims]` を取得できます。未適用のルートでは `None` です。`michi.jwt.claims` は内部用のキー名です。
+- 認証情報が欠落・重複・無効の場合は 401 です。応答に検証の詳細を含めません。Authorization、トークン、鍵、クレームをログに出さないでください。[検証例](tests/jwt.shiki)ではテスト専用の鍵を使用しています。
+
 ## サーバーの選択
 
 | 入口 | 用途 |
