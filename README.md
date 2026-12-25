@@ -270,7 +270,7 @@ let app = michi.router().use_mw(headers).get_sync("/", Page {})
 | `michi.serve_stream` | `web.listen_stream` または `web.listen_stream_tls` と組み合わせ、接続元、HTTP、WebSocket、SSE、ファイルを同じポートで扱います |
 | `serve_until_signal`、`serve_stream_until_signal` | シグナルを受けて停止する各サーバーのバリエーション |
 
-`ServeConfig` の count、limit、max_connections、max_h2_streams、response_timeout_ms はそのまま `web.ServeOptions` に渡します。上限はホストのポリシーに従います。ストリームサーバー上の通常ルートは before の通過後、最大 body_limit バイト（既定 65536）を読みます。before ではヘッダーとパスを参照してください。
+`ServeConfig` の count、limit、max_connections、max_h2_streams、response_timeout_ms はそのまま `web.ServeOptions` に渡します。上限はホストのポリシーに従います。ストリームサーバー上の通常ルートでは、最初の needs_body が true の層の直前、または全層の before を通過した時点で、最大 body_limit バイト（既定 65536）を読みます。本文を使う層では needs_body を実装してください。
 
 `ws` はアップグレード前にミドルウェアを実行します。接続が終わると michi がソケットを閉じます。`stream` は before を通過後、応答の送信と終了をハンドラに委ねます。送信後に after は実行されません。[ループバック例](examples/loopback/src/main.shiki)は SSE、認証による拒否、WebSocket、`michi.static.Files` の ETag とパス検査を実通信で確認します。
 
@@ -307,10 +307,12 @@ export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
 
 [設計書](DESIGN.md)は当初の構想とロードマップです。現在の API はこの README とテストを参照してください。
 
-## License
-
-MIT
-
 ## 追加機能
 
 [入力検証、HTTP ミドルウェア、開発ツールとページ生成](docs/features.md)
+
+[互換性、ターゲット別の対応範囲と移行手順](docs/compatibility.md) ・ [性能測定](docs/performance.md)
+
+## License
+
+MIT
