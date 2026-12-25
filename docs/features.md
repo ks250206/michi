@@ -41,3 +41,14 @@ a.example GET /api/files/*name sync [Logger, Etag, Compression]
 ```
 
 `app.explain(req)` は同じ選択ロジックを使い、例えば `HEAD via GET /api/files/*name`、404 のパス不一致、405 の許可メソッドを表示します。ハンドラも認証も実行しません。実際のパラメータ、クエリや本文は表示しません。開発環境で使用してください。
+## テンプレート、SSR、静的出力
+
+[ページの例](../examples/pages/src/main.shiki) と [テスト](../tests/pages.shiki) を参照してください。`michi.pages` の text は動的テキストをエスケープし、element は引用符付き属性を別途エスケープします。子要素は Html 型で連結します。タグと属性は許可リスト制で、リンクはサイト内の絶対パスに制限します。unsafe_raw は信頼できる静的マークアップだけに使います。
+
+site に共通 Layout を渡し、View ごとに型付き Page を作ります。アプリ全体には site の app を使い、グループには `router().group("/blog", blog.app)` として組み込みます。missing はルートルーターで指定します。描画エラーは recover_error に渡されます。
+
+```sh
+(cd examples/pages && shiki run) | python3 scripts/ssg.py dist
+```
+
+snapshots は列挙した URL をソケットなしで GET し、非成功応答や HTML 以外で失敗します。公開ページだけを列挙してください。Python 3.10 以降で未作成の出力先を指定します。/ は index.html、/people/mika は people/mika/index.html（--flat なら people/mika.html）です。重複、危険なパス、既存出力はエラーになります。

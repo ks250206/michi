@@ -1,0 +1,44 @@
+import michi
+import michi.pages as p
+
+struct Frame {}
+impl p.Layout for Frame {
+  fn render(self: Self, _ctx: michi.Context, data: p.Page) -> Result[p.Html, michi.Error] {
+    let title = p.element("title", [], [p.text(data.title)])?
+    let head = p.element("head", [], [title])?
+    let body = p.element("body", [], [data.body])?
+    Ok(p.join([p.unsafe_raw("<!doctype html>"), p.element("html", [("lang", "ja")], [head, body])?]))
+  }
+}
+
+fn item(name: String) -> Result[p.Html, michi.Error] {
+  p.element("li", [("title", name)], [p.text(name)])
+}
+
+struct Profile {}
+impl p.View for Profile {
+  fn page(self: Self, ctx: michi.Context) -> Result[p.Page, michi.Error] {
+    let name = ctx.param_opt("name").unwrap_or("一覧")
+    let mut items: Array[p.Html] = []
+    for user in ["mika", "taro"] {
+      if name == "一覧" || name == user { items = items.push(item(user)?) }
+    }
+    Ok(p.Page { title: name, body: p.element("ul", [], items)?, .. })
+  }
+}
+
+struct Missing {}
+impl p.View for Missing {
+  fn page(self: Self, _ctx: michi.Context) -> Result[p.Page, michi.Error] {
+    Ok(p.Page { title: "404", body: p.text("見つかりません"), status: 404, .. })
+  }
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console } {
+  let app = p.site(Frame {}).page("/", Profile {}).page("/people/:name", Profile {}).missing(Missing {}).app
+  let mut paths = ["/"]
+  for name in ["mika", "taro"] { paths = paths.push("/people/" + name) }
+  let output = await p.snapshots(app, paths)?
+  println(output)
+  Ok(())
+}
