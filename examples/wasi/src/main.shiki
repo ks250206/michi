@@ -3,11 +3,8 @@ import michi
 
 pub struct Config { pub greeting: String }
 
-fn encode_config(config: Config) -> Result[String, String] { Ok(config.greeting) }
-fn decode_config(raw: String) -> Result[Config, String] { Ok(Config { greeting: raw }) }
-
 fn config_key() -> michi.LocalKey[Config] {
-  michi.local_key("app.config", encode_config, decode_config)
+  michi.json_key[Config]("app.config")
 }
 
 enum Page { Hello, Item, Admin, Private }

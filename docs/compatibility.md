@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | table と名前付き dispatch | 対応 | 対応 | Wasmtime / Spin |
 | router、非同期 Handler、Middleware、標準エラー | 対応 | 対応 | Wasmtime / Spin |
-| 独自型の LocalKey | json_key または local_key | json_key または local_key | local_key に変換関数を指定 |
+| 独自型の LocalKey | json_key または local_key | json_key または local_key | json_key または local_key |
 | michi_json の直接登録 | Core VM に制限あり | 対応 | 未検証 |
 | 契約から生成した登録アダプタ | 対応 | 未検証 | 未検証 |
 | 接続元、WebSocket | serve_stream | transport と std.web | ホストに依存、保証外 |

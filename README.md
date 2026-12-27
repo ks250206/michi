@@ -181,7 +181,7 @@ impl michi.Handler for Peer {
 
 - `ctx.locals` はリクエストごとに空から始まります。`set_local` は値を追加した新しい `Locals` を返します。複数の値を渡すときは直前の戻り値に追加してください。`get_local` は未設定なら `Ok(None)`、設定済みなら `Ok(Some(value))` を返します。
 - キーは名前で識別します。機能ごとに名前を分け、同じキーの生成関数を読み書きに使ってください。同じ名前への二重書き込みと変換失敗は `Internal` エラーです。キーの型と書き込む値の型が違う場合はコンパイル時に検出します。
-- `String`、`Int`、`Bool` 用のキーはそれぞれ `string_key`、`int_key`、`bool_key` で作ります。Interpreter と Native AOT では、独自の型が `Codec` を満たす場合に `michi.json_key[User]("auth.user")` で JSON 変換を任せられます。WASI や独自形式には従来の `michi.local_key("auth.user", encode_user, decode_user)` を使えます。[ユーザー情報と並行リクエストの例](tests/locals.shiki)を参照してください。
+- `String`、`Int`、`Bool` 用のキーはそれぞれ `string_key`、`int_key`、`bool_key` で作ります。独自の型が `Codec` を満たす場合に `michi.json_key[User]("auth.user")` で JSON 変換を任せられます。独自形式には従来の `michi.local_key("auth.user", encode_user, decode_user)` を使えます。[ユーザー情報と並行リクエストの例](tests/locals.shiki)を参照してください。
 - 各層で `prepare_locals`、`before` の順に実行します。`before` が早期応答やエラーを返した場合も、その層で設定済みの値は外側の `after` から読めます。`prepare_locals` が失敗した場合は直前の層までの値を保ちます。どちらも処理を止めた層自身の `after` は呼びません。
 - 既存のミドルウェアは変更不要です。`Context` を直接生成する場合は `michi.Context { req, params: [], remote_addr: None, .. }` のように末尾の `..` で `locals` を初期化します。`michi.table` でも同じキーと読み書き関数が使えます。こちらは `dispatch` 内で明示的に値を渡します。
 
