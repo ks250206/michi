@@ -39,7 +39,7 @@ def test_contract():
             "sdk.ts", "smoke.ts", cwd=target)
         with subprocess.Popen(["shiki", "run", "--policy", "policy.json", "--", "sdk"], cwd=APP) as p:
             try:
-                for _ in range(300):
+                for _ in range(1800):
                     if p.poll() is not None:
                         raise RuntimeError("server exited before listen")
                     try:

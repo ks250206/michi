@@ -44,10 +44,11 @@ impl michi.Middleware for Mark {
 }
 
 pub async fn handle(req: http.Request, _scheme: String, authority: String) -> Result[http.Response, String] effects { Async, Clock, Network, Console } {
-  let admin = michi.router().get("/hello", Admin)
+  let handlers: Array[dyn michi.Handler + Send + Sync] = [Hello, Admin]
+  let admin = michi.router().get("/hello", handlers[1])
   let app = michi.router()
     .use_mw(Mark { config: Config { greeting: "Hello" } })
-    .get("/hello/:name?", Hello)
+    .get("/hello/:name?", handlers[0])
     .on_with("GET", "/private", [DemoAuth {}], Private)
     .get("/items/:id{[0-9]+}", Item)
     .host("admin.example", admin)

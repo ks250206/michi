@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ks250206/shiki-lang
-          ref: 4035eef42f653e2b321ab59a91e9a6ecc896c72f # v0.13.0
+          ref: 51c83cb45101867aadb9c1361a2b77a87b8ce948 # shiki-lang main, PR #870
           path: shiki
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -53,3 +53,16 @@ jobs:
           cd ../michi/examples/typed
           shiki build --target native -o "$RUNNER_TEMP/typed-routes"
           "$RUNNER_TEMP/typed-routes"
+      - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613
+        with:
+          version: "51.0.0"
+      - uses: fermyon/actions/spin/setup@8849a6c41270af8e9f60f371982eddf33b8e35c9
+        with:
+          version: "v4.0.0"
+      - name: Compare Interpreter, Native AOT, Wasmtime and Spin
+        run: |
+          cd shiki
+          rustup target add wasm32-wasip1
+          cargo build --release --locked -p shiki-providers --target wasm32-wasip1
+          cd ../michi
+          python3 scripts/parity.py

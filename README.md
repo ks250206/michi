@@ -4,15 +4,16 @@
 
 ## 試す
 
-[Shiki v0.13.0](https://github.com/ks250206/shiki-lang/tree/v0.13.0) と Edition 2026 を使用します。ソースからビルドする場合は以下の手順を使えます。
+[Shiki main の 51c83cb](https://github.com/ks250206/shiki-lang/tree/51c83cb45101867aadb9c1361a2b77a87b8ce948) と Edition 2026 を使用します。ソースからビルドする場合は以下の手順を使えます。
 
 ```sh
-git clone --depth 1 -b v0.13.0 https://github.com/ks250206/shiki-lang.git ../shiki-lang
+git clone https://github.com/ks250206/shiki-lang.git ../shiki-lang
+git -C ../shiki-lang checkout --detach 51c83cb45101867aadb9c1361a2b77a87b8ce948
 cargo build --locked --manifest-path ../shiki-lang/Cargo.toml -p shiki-cli --bin shiki
 export PATH="$PWD/../shiki-lang/target/debug:$PATH"
 export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
 (cd ../shiki-lang && cargo build --locked -p shiki-cli --features stage1-builder --bin stage1 && target/debug/stage1 "$SHIKI_STAGE2_BIN")
-SHIKI_FRONTEND=stage0 shiki test
+shiki test
 (cd examples/loopback && shiki run --policy policy.json)
 cd examples/api
 shiki run --policy policy.json
@@ -52,7 +53,7 @@ impl michi.Handler for Hello {
 }
 ```
 
-Shiki v0.13.0 で `SHIKI_STAGE2_BIN` を設定している場合、上の例を利用側のアプリでテストするときも `SHIKI_FRONTEND=stage0 shiki test` を使ってください。通常の `shiki test` では [Shiki #837](https://github.com/ks250206/shiki-lang/issues/837) により `unknown value 'std.serde.native_quote'` が発生することがあります。
+旧版の Shiki v0.13.0 タグで `SHIKI_STAGE2_BIN` を設定している場合、上の例を利用側のアプリでテストするときも `SHIKI_FRONTEND=stage0 shiki test` を使ってください。通常の `shiki test` では [Shiki #837](https://github.com/ks250206/shiki-lang/issues/837) により `unknown value 'std.serde.native_quote'` が発生することがあります。
 
 各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
 
@@ -198,7 +199,7 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 - `cors(http.cors_options(origin))` を `bearer_auth(verifier)` より先に登録すると、プリフライトを認証前に処理できます。`logger()` は接続元、メソッド、クエリを除いたパス、ステータス、経過時間を記録します。
 - `await michi.rate_limit(60, 60000)?` は IP ごとの固定時間枠を使います。ポートや転送ヘッダーはキーに含めません。既定では直近の 256 IP を保持し、`rate_limit_with_capacity(60, 60000, 4096)` で容量を指定できます。IPv6 は角括弧とポートの有無にかかわらず正規化します。容量に達すると最も長く使われていない IP を追い出すため、追い出された IP のカウントはリセットされます。送信元の種類が多い場合は容量を調整してください。接続元のない要求は 500 になります。テストでは `fetch_from(req, Some("127.0.0.1:1234"))` を使えます。
 
-### 型付き JSON の直接登録（Native AOT）
+### 型付き JSON の直接登録（Core VM・Native AOT）
 
 [拡張パッケージ](typed/src/lib.shiki) は `michi` と一緒に使います。[サンプルの shiki.toml](examples/typed/shiki.toml) のように `michi_json` の依存先をこのリポジトリの `typed` ディレクトリに設定します。
 
@@ -226,13 +227,14 @@ fn routes() -> michi.Router {
 
 従来の `await michi.with_json[Input](ctx, create)` を呼ぶラッパーは省けます。処理を `handle_json` に移し、DTO と実装型を順に指定します。`put_json` と `patch_json` も同じ形です。DTO は `Codec + Send + Sync`、実装は `JsonHandler[Input] + Send + Sync` が必要です。デコード失敗はハンドラを呼ぶ前に 400 とし、入力制約とエラー処理は通常のルートと共有します。
 
-下記のプロバイダーを用意すると、[直接登録の例](examples/typed/src/main.shiki) を実行できます。
+[直接登録の例](examples/typed/src/main.shiki) は Core VM で実行できます。Native AOT でビルドする場合は下記のプロバイダーを用意します。
 
 ```sh
+(cd examples/typed && shiki run)
 (cd examples/typed && shiki build --target native -o ../../target-native && ../../target-native)
 ```
 
-Shiki v0.13.0 ではこの総称制約を含むパッケージで `shiki run --policy` が拒否され、Core インタプリタでも `Regex.is_match` が未対応です。インタプリタでサーバーを動かす場合は基本パッケージの `with_json` または [契約からの生成](docs/features.md) を利用できます。
+`michi_json` は Stage 2 の総称制約を使います。`shiki run --policy` でサーバーを動かす場合は、引き続き基本パッケージの `with_json` または [契約からの生成](docs/features.md) を使ってください。
 
 ## 認証とブラウザ向け保護
 
@@ -332,7 +334,7 @@ examples/wasi/smoke.sh spin
 (cd examples/native && shiki build --target native -o ../../target-native && ../../target-native --policy policy.json)
 ```
 
-これらのビルドには v0.13.0 のセルフホストコンパイラを使います。上記のソースから CLI を作った場合は、michi のルートで以下を実行してからビルドしてください。Native 用ホストライブラリのビルドは WASI のみなら省略できます。
+これらのビルドには 冒頭で指定したリビジョンのセルフホストコンパイラを使います。上記のソースから CLI を作った場合は、michi のルートで以下を実行してからビルドしてください。Native 用ホストライブラリのビルドは WASI のみなら省略できます。
 
 ```sh
 (
