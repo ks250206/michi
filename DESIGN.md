@@ -230,7 +230,7 @@ struct CreateUser {
 
 ### Phase 2 — 型付きハンドラ・ストリーミング・実用機能
 - [x] `Codec` ベースの `json_body` / `with_json` と `422` 変換ヘルパー
-- [x] `post_json` / `put_json` / `patch_json` の直接登録（Core VM と Native AOT の [michi_json](typed/src/lib.shiki)）
+- [x] `post_json` / `put_json` / `patch_json` の直接登録（Native AOT の [michi_json](typed/src/lib.shiki)）
 - [x] `web.serve_stream` 連携・SSE ヘルパー（`#705` / ADR 0383）
 - [x] 静的ファイル配信ハンドラ（トラバーサル防止・`ETag`・`Cache-Control`、コアとは別モジュール `michi.static` に分離して WASI 0.2 コア互換を維持）
 - [x] WASI 0.2（`wasmtime serve`）および Fermyon Spin（`spin.toml` ＋ `spin up`）テンプレート・動作検証テストの追加

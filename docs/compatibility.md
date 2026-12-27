@@ -15,7 +15,7 @@
 | table と名前付き dispatch | 対応 | 対応 | Wasmtime / Spin |
 | router、非同期 Handler、Middleware、標準エラー | 対応 | 対応 | Wasmtime / Spin |
 | 独自型の LocalKey | json_key または local_key | json_key または local_key | json_key または local_key |
-| michi_json の直接登録 | Core VM（通信なし） | 対応 | 未検証 |
+| michi_json の直接登録 | [Shiki #873](https://github.com/ks250206/shiki-lang/issues/873) で停止 | 対応 | 未検証 |
 | 契約から生成した登録アダプタ | 対応 | 未検証 | 未検証 |
 | 接続元、WebSocket | serve_stream | transport と std.web | ホストに依存、保証外 |
 | ファイル | 静的配信・SSG | ホストの権限に依存 | Python による生成をホスト側で実行 |
@@ -24,7 +24,7 @@
 
 1. [共通のサンプル](../examples/wasi/src/main.shiki) のように、table のルート値に Handler を実装し、dispatch の分岐を handle に移します。各メソッドとパスは router にそのまま登録できます。接続元などは [Native の例](../examples/native/src/main.shiki) のように外側で補います。サンプルの固定トークンはテスト専用です。
 2. ルート固有の層は on_with または on_sync_with に渡します。認証はハンドラの前に登録し、独自のエラー整形は recover_error に集約します。認証拒否も含めて以前と同じ要求で比較します。
-3. 個別の with_json から移行する場合は [契約生成の例](features.md) または Core VM・Native AOT 用の [直接登録](../examples/typed/src/main.shiki) を使えます。Error を網羅的に照合するコードは InvalidInput の分岐を追加してください。独自 Middleware は必要に応じて label、needs_body、deadline を実装します。応答本文を加工する層は needs_response_body で true を返します。finish_body は本文の加工が完了した時点で呼ばれます。ストリームでは本文加工層の after と finish_body を実行しません。独自 StreamHandler は従来の stream を維持できます。共通のヘッダー処理を使う場合は stream_with を実装してください。
+3. 個別の with_json から移行する場合は [契約生成の例](features.md) または Native AOT 用の [直接登録](../examples/typed/src/main.shiki) を使えます。Error を網羅的に照合するコードは InvalidInput の分岐を追加してください。独自 Middleware は必要に応じて label、needs_body、deadline を実装します。応答本文を加工する層は needs_response_body で true を返します。finish_body は本文の加工が完了した時点で呼ばれます。ストリームでは本文加工層の after と finish_body を実行しません。独自 StreamHandler は従来の stream を維持できます。共通のヘッダー処理を使う場合は stream_with を実装してください。
 
 [Shiki #838](https://github.com/ks250206/shiki-lang/issues/838) が修正されたため、非同期ルートは `dyn Handler + Send + Sync` を直接保持します。`impl michi.Handler` や `.get("/", Hello {})` の変更は不要です。低レベルの `Action.Call` を直接扱う場合は `dispatch(ctx)` を `handle(ctx)` に戻してください。
 

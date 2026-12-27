@@ -199,7 +199,7 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 - `cors(http.cors_options(origin))` を `bearer_auth(verifier)` より先に登録すると、プリフライトを認証前に処理できます。`logger()` は接続元、メソッド、クエリを除いたパス、ステータス、経過時間を記録します。
 - `await michi.rate_limit(60, 60000)?` は IP ごとの固定時間枠を使います。ポートや転送ヘッダーはキーに含めません。既定では直近の 256 IP を保持し、`rate_limit_with_capacity(60, 60000, 4096)` で容量を指定できます。IPv6 は角括弧とポートの有無にかかわらず正規化します。容量に達すると最も長く使われていない IP を追い出すため、追い出された IP のカウントはリセットされます。送信元の種類が多い場合は容量を調整してください。接続元のない要求は 500 になります。テストでは `fetch_from(req, Some("127.0.0.1:1234"))` を使えます。
 
-### 型付き JSON の直接登録（Core VM・Native AOT）
+### 型付き JSON の直接登録（Native AOT）
 
 [拡張パッケージ](typed/src/lib.shiki) は `michi` と一緒に使います。[サンプルの shiki.toml](examples/typed/shiki.toml) のように `michi_json` の依存先をこのリポジトリの `typed` ディレクトリに設定します。
 
@@ -227,14 +227,13 @@ fn routes() -> michi.Router {
 
 従来の `await michi.with_json[Input](ctx, create)` を呼ぶラッパーは省けます。処理を `handle_json` に移し、DTO と実装型を順に指定します。`put_json` と `patch_json` も同じ形です。DTO は `Codec + Send + Sync`、実装は `JsonHandler[Input] + Send + Sync` が必要です。デコード失敗はハンドラを呼ぶ前に 400 とし、入力制約とエラー処理は通常のルートと共有します。
 
-[直接登録の例](examples/typed/src/main.shiki) は Core VM で実行できます。Native AOT でビルドする場合は下記のプロバイダーを用意します。
+[直接登録の例](examples/typed/src/main.shiki) は下記のプロバイダーを用意して Native AOT で実行します。
 
 ```sh
-(cd examples/typed && shiki run)
 (cd examples/typed && shiki build --target native -o ../../target-native && ../../target-native)
 ```
 
-`michi_json` は Stage 2 の総称制約を使います。`shiki run --policy` でサーバーを動かす場合は、引き続き基本パッケージの `with_json` または [契約からの生成](docs/features.md) を使ってください。
+`michi_json` は Stage 2 の総称制約を使います。通常の `shiki run` では [Shiki #873](https://github.com/ks250206/shiki-lang/issues/873) により、ルーターの実行前に `provider call` で停止します。`shiki run --policy` でサーバーを動かす場合は、引き続き基本パッケージの `with_json` または [契約からの生成](docs/features.md) を使ってください。
 
 ## 認証とブラウザ向け保護
 
