@@ -1,0 +1,46 @@
+import michi
+import michi_json as typed
+import std.http
+import std.bytes
+
+@serde(deny_unknown_fields)
+pub struct Name { pub name: String }
+pub struct Flag { pub enabled: Bool }
+
+struct Save {}
+impl typed.JsonHandler[Name] for Save {
+  async fn handle_json(self: Self, ctx: michi.Context, value: Name) -> Result[http.Response, michi.Error] effects { Async } {
+    if value.name.trim().is_empty() {
+      return Err(michi.InvalidInput(422, "json", "name"))
+    }
+    ctx.text(http.StatusOk, ctx.param("id")? + ":" + value.name)
+  }
+}
+
+struct Toggle {}
+impl typed.JsonHandler[Flag] for Toggle {
+  async fn handle_json(self: Self, _ctx: michi.Context, value: Flag) -> Result[http.Response, michi.Error] effects { Async } {
+    michi.json(http.StatusOk, value)
+  }
+}
+
+async fn main() effects { Async, Clock, Network, Console } {
+  let app = michi.router()
+  let app = typed.post_json[Name, Save](app, "/users/:id", Save {})
+  let app = typed.put_json[Name, Save](app, "/users/:id", Save {})
+  let app = typed.patch_json[Flag, Toggle](app, "/users/:id", Toggle {})
+  assert app.check().is_ok()
+  for method in ["POST", "PUT"] {
+    let req = http.request(method, "/users/42")
+    let good = await app.fetch(req.with_json_body("{\"name\":\"道\"}").unwrap())
+    assert good.status == 200
+    assert bytes.from_utf8(good.body).unwrap() == "42:道"
+    assert (await app.fetch(req.with_json_body("{}").unwrap())).status == 400
+    assert (await app.fetch(req.with_json_body("{\"name\":\" \"}").unwrap())).status == 422
+  }
+  let req = http.request("PATCH", "/users/42")
+  assert (await app.fetch(req.with_json_body("{\"name\":\"Ada\"}").unwrap())).status == 400
+  let res = await app.fetch(req.with_json_body("{\"enabled\":true}").unwrap())
+  assert res.status == 200
+  assert bytes.from_utf8(res.body).unwrap() == "{\"enabled\":true}"
+}

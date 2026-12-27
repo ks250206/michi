@@ -199,9 +199,9 @@ struct CreateUser {
   - **Fermyon Spin**: `spin.toml` で `[[trigger.http]] route = "/..."` に `source = "handler.wasm"` を割り当てて `spin up` で起動する（外向き通信を使う場合は `allowed_outbound_hosts` で許可）。
   - **モジュール分離要件**: `wasi:http/proxy@0.2.0` には `FileSystem` / `Environment` が存在しない（`shiki-lang` ADR 0337 / ADR 0373）ため、`michi` コア（ルーター・グループ・ミドルウェア・JSON/Serde・認証・CORS 等）は `FileSystem` / `Environment` 非依存で構築し、`static_files` などの FS 依存機能はオプトインの別モジュール（例: `michi.static`）に分離する。
 
-### 6.2 `shiki-lang` v0.11.0 拡張（`#763`）との連携予定
+### 6.2 `shiki-lang` v0.11.0 拡張（`#763`）との連携
 
-[`ks250206/shiki-lang#763`](https://github.com/ks250206/shiki-lang/issues/763) が実装され次第、以下を `michi` に統合する：
+[`ks250206/shiki-lang#763`](https://github.com/ks250206/shiki-lang/issues/763) に基づく統合内容は以下の通りです。
 1. **同一ポート WebSocket ルート**: `router.ws("/ws/chat", ws_handler)`（`Upgrade: websocket` をルート単位で承諾し、認証ミドルウェアも共用）
 2. **接続元 IP**: `ctx.remote_addr` をアクセスログ・IP レート制限ミドルウェアへ連携
 3. **高並列設定**: `michi.ServeConfig` から同時接続数・HTTP/2 ストリーム数・並列ハンドラ数・応答タイムアウトを一括指定
@@ -217,7 +217,7 @@ struct CreateUser {
 
 ## 8. 実装ロードマップ
 
-上のコードは設計時の構文案です。実際の登録方法は [README](README.md) と [実行例](examples/) を参照してください。#763 のコンパイラでは、インタプリタ用の Handler とコンパイル用の enum で同じ照合処理を共有します。
+上のコードは設計時の構文案です。実際の登録方法は [README](README.md) と [実行例](examples/) を参照してください。v0.13.0 ではインタプリタとコンパイル先で Handler を共有できます。enum を直接登録する `michi.table` も維持します。
 
 ### Phase 1 — コアルーター（MVP）
 - [x] `shiki.toml` と基本モジュール構成（`src/lib.shiki`, `src/router.shiki`, `src/table.shiki`, `src/trie.shiki`, `src/context.shiki`）
@@ -230,7 +230,7 @@ struct CreateUser {
 
 ### Phase 2 — 型付きハンドラ・ストリーミング・実用機能
 - [x] `Codec` ベースの `json_body` / `with_json` と `422` 変換ヘルパー
-- [ ] `post_json` / `put_json` / `patch_json` の直接登録
+- [x] `post_json` / `put_json` / `patch_json` の直接登録（Native AOT の [michi_json](typed/src/lib.shiki)）
 - [x] `web.serve_stream` 連携・SSE ヘルパー（`#705` / ADR 0383）
 - [x] 静的ファイル配信ハンドラ（トラバーサル防止・`ETag`・`Cache-Control`、コアとは別モジュール `michi.static` に分離して WASI 0.2 コア互換を維持）
 - [x] WASI 0.2（`wasmtime serve`）および Fermyon Spin（`spin.toml` ＋ `spin up`）テンプレート・動作検証テストの追加

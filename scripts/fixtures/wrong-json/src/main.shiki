@@ -1,0 +1,21 @@
+import michi
+import michi_json as typed
+import std.http
+
+@serde(deny_unknown_fields)
+pub struct Name { pub name: String }
+pub struct Flag { pub enabled: Bool }
+
+struct Save {}
+impl typed.JsonHandler[Name] for Save {
+  async fn handle_json(self: Self, ctx: michi.Context, value: Name) -> Result[http.Response, michi.Error] effects { Async } {
+    if value.name.trim().is_empty() {
+      return Err(michi.InvalidInput(422, "json", "name"))
+    }
+    ctx.text(http.StatusOk, ctx.param("id")? + ":" + value.name)
+  }
+}
+
+fn main() {
+  let _ = typed.post_json[Flag, Save](michi.router(), "/flags", Save {})
+}

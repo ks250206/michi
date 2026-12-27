@@ -1,4 +1,4 @@
-"""Compare the same static dispatch implementation across four HTTP runtimes."""
+"""Compare the same Router implementation across four HTTP runtimes."""
 import http.client
 import json
 from pathlib import Path
@@ -19,10 +19,10 @@ CASES = [
 ]
 # Only the transport entry point differs. Append this adapter to the WASI source.
 ADAPTER = """
-async fn call(req: http.Request) -> Result[http.Response,String] effects { Async } {
+async fn call(req: http.Request) -> Result[http.Response,String] effects { Async, Clock, Network, Console } {
   await handle(req, "http", req.header("host").unwrap_or("127.0.0.1:18771"))
 }
-async fn main() -> Result[Unit,String] effects { Async,Network } {
+async fn main() -> Result[Unit,String] effects { Async, Clock, Network, Console } {
   let server = await Http.listen("127.0.0.1:18771")?
   defer { let _ = await Http.close(server) }
   await web.serve_async(server, call, 6)
@@ -35,7 +35,7 @@ def exercise(root, name, command):
     with subprocess.Popen(command, cwd=root) as process:
         try:
             for method, path, auth, code, body in CASES:
-                for _ in range(600):
+                for _ in range(1800):
                     if process.poll() is not None:
                         raise RuntimeError(f"{name} exited early")
                     conn = http.client.HTTPConnection(ADDR, timeout=10)
@@ -51,7 +51,7 @@ def exercise(root, name, command):
                 row = (res.status, data, res.getheader("x-michi"), res.getheader("allow"),
                        res.getheader("www-authenticate"), res.getheader("content-type"))
                 conn.close()
-                assert row[:3] == (code, body, "table"), (name, path, row)
+                assert row[:3] == (code, body, "router"), (name, path, row)
                 rows.append(row)
             print(name, "OK", flush=True)
             return rows

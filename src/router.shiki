@@ -10,6 +10,19 @@ pub trait Handler {
   async fn handle(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Clock, Network, Console }
 }
 
+// A dynamic method named handle collides with the wasi:http/proxy entry
+// in Shiki 0.13 (#838). Keep Handler.handle as the public implementation API.
+pub trait Dispatch {
+  async fn dispatch(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Clock, Network, Console }
+}
+
+struct Endpoint[H] { handler: H }
+impl[H: Handler] Dispatch for Endpoint[H] {
+  async fn dispatch(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
+    await self.handler.handle(ctx)
+  }
+}
+
 pub trait SyncHandler {
   fn respond(self: Self, ctx: Context) -> Result[http.Response, Error]
 }
@@ -66,7 +79,7 @@ pub trait ErrorHandler {
 }
 
 pub enum Action {
-  Call(dyn Handler + Send + Sync),
+  Call(dyn Dispatch + Send + Sync),
   SyncCall(dyn SyncHandler + Send + Sync),
   Upgrade(dyn SocketHandler + Send + Sync),
   Streaming(dyn StreamHandler + Send + Sync),
@@ -119,8 +132,8 @@ impl Router {
   pub fn use_mw(self: Self, layer: dyn Middleware + Send + Sync) -> Self {
     Router { layers: self.layers.push(layer), ..self }
   }
-  pub fn not_found(self: Self, handler: dyn Handler + Send + Sync) -> Self {
-    Router { missing: Call(handler), ..self }
+  pub fn not_found[H: Handler + Send + Sync](self: Self, handler: H) -> Self {
+    Router { missing: Call(Endpoint { handler }), ..self }
   }
   pub fn recover_error(self: Self, handler: dyn ErrorHandler + Send + Sync) -> Self {
     Router { errors: Some(handler), ..self }
@@ -152,8 +165,8 @@ impl Router {
     Router { routes, ..self }
   }
   pub fn nest(self: Self, prefix: String, sub: Router) -> Self { self.group(prefix, sub) }
-  pub fn on_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn Handler + Send + Sync) -> Self {
-    register_with(self, method, path, layers, Call(handler))
+  pub fn on_with[H: Handler + Send + Sync](self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: H) -> Self {
+    register_with(self, method, path, layers, Call(Endpoint { handler }))
   }
   pub fn on_sync_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn SyncHandler + Send + Sync) -> Self {
     register_with(self, method, path, layers, SyncCall(handler))
@@ -164,8 +177,8 @@ impl Router {
   pub fn stream_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn StreamHandler + Send + Sync) -> Self {
     register_with(self, method, path, layers, Streaming(handler))
   }
-  pub fn on(self: Self, method: String, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, method, path, Call(handler))
+  pub fn on[H: Handler + Send + Sync](self: Self, method: String, path: String, handler: H) -> Self {
+    register(self, method, path, Call(Endpoint { handler }))
   }
   pub fn ws(self: Self, path: String, handler: dyn SocketHandler + Send + Sync) -> Self {
     register(self, "GET", path, Upgrade(handler))
@@ -173,50 +186,50 @@ impl Router {
   pub fn stream(self: Self, method: String, path: String, handler: dyn StreamHandler + Send + Sync) -> Self {
     register(self, method, path, Streaming(handler))
   }
-  pub fn get(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "GET", path, Call(handler))
+  pub fn get[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "GET", path, Call(Endpoint { handler }))
   }
   pub fn get_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "GET", path, SyncCall(handler))
   }
-  pub fn post(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "POST", path, Call(handler))
+  pub fn post[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "POST", path, Call(Endpoint { handler }))
   }
   pub fn post_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "POST", path, SyncCall(handler))
   }
-  pub fn put(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "PUT", path, Call(handler))
+  pub fn put[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "PUT", path, Call(Endpoint { handler }))
   }
   pub fn put_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "PUT", path, SyncCall(handler))
   }
-  pub fn patch(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "PATCH", path, Call(handler))
+  pub fn patch[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "PATCH", path, Call(Endpoint { handler }))
   }
   pub fn patch_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "PATCH", path, SyncCall(handler))
   }
-  pub fn delete(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "DELETE", path, Call(handler))
+  pub fn delete[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "DELETE", path, Call(Endpoint { handler }))
   }
   pub fn delete_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "DELETE", path, SyncCall(handler))
   }
-  pub fn head(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "HEAD", path, Call(handler))
+  pub fn head[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "HEAD", path, Call(Endpoint { handler }))
   }
   pub fn head_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "HEAD", path, SyncCall(handler))
   }
-  pub fn options(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "OPTIONS", path, Call(handler))
+  pub fn options[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "OPTIONS", path, Call(Endpoint { handler }))
   }
   pub fn options_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "OPTIONS", path, SyncCall(handler))
   }
-  pub fn any(self: Self, path: String, handler: dyn Handler + Send + Sync) -> Self {
-    register(self, "*", path, Call(handler))
+  pub fn any[H: Handler + Send + Sync](self: Self, path: String, handler: H) -> Self {
+    register(self, "*", path, Call(Endpoint { handler }))
   }
   pub fn any_sync(self: Self, path: String, handler: dyn SyncHandler + Send + Sync) -> Self {
     register(self, "*", path, SyncCall(handler))
@@ -301,7 +314,7 @@ pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, 
   plan
 }
 
-async fn execute(plan: Plan, handler: dyn Handler + Send + Sync) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
+async fn execute(plan: Plan, handler: dyn Dispatch + Send + Sync) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
   let mut limit: Option[Deadline] = None
   for layer in plan.layers {
     if let Some(d) = layer.deadline() {
@@ -309,9 +322,9 @@ async fn execute(plan: Plan, handler: dyn Handler + Send + Sync) -> Result[http.
     }
   }
   let Some(d) = limit else {
-    return await handler.handle(plan.ctx)
+    return await handler.dispatch(plan.ctx)
   }
-  match await Task.timeout(d.ms, handler.handle(plan.ctx)) {
+  match await Task.timeout(d.ms, handler.dispatch(plan.ctx)) {
     Ok(result) => result,
     Err(_) => Ok(d.response),
   }

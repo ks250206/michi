@@ -110,10 +110,16 @@ async fn pump(reader: TcpStream, writer: TcpStream, limit: Int) -> Result[Unit, 
 
 impl StreamHandler for Upstream {
   async fn stream(self: Self, ctx: Context, item: web.StreamIncoming) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
-    await self.stream_with(ctx, item, direct_output())
+    await self.forward(ctx, item, direct_output())
   }
 
   async fn stream_with(self: Self, ctx: Context, item: web.StreamIncoming, output: StreamOutput) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
+    await self.forward(ctx, item, output)
+  }
+}
+
+impl Upstream {
+  async fn forward(self: Self, ctx: Context, item: web.StreamIncoming, output: StreamOutput) -> Result[Unit, String] effects { Async, Network, Clock, Console } {
     let base = match self.rewrite(ctx.req) {
       Ok(req) => req,
       Err(error) => {

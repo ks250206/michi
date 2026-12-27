@@ -72,8 +72,6 @@ fn find(pairs: Array[(String, String)], name: String) -> Option[String] {
   None
 }
 
-// Keep the conversion functions concrete at the call site. The compiler
-// need not resolve a generic Codec or an associated function across modules.
 pub struct LocalKey[T] {
   name: String,
   encode: fn(T) -> Result[String, String],
@@ -84,16 +82,20 @@ pub fn local_key[T](name: String, encode: fn(T) -> Result[String, String], decod
   LocalKey { name, encode, decode }
 }
 
+pub fn json_key[T: Codec](name: String) -> LocalKey[T] {
+  local_key(name, fn(value: T) { Json.encode(value) }, fn(raw: String) -> Result[T, String] { Json.decode(raw) })
+}
+
 pub fn string_key(name: String) -> LocalKey[String] {
-  local_key(name, fn(s: String) { Json.encode(s) }, fn(raw: String) -> Result[String, String] { Json.decode(raw) })
+  json_key[String](name)
 }
 
 pub fn int_key(name: String) -> LocalKey[Int] {
-  local_key(name, fn(n: Int) { Json.encode(n) }, fn(raw: String) -> Result[Int, String] { Json.decode(raw) })
+  json_key[Int](name)
 }
 
 pub fn bool_key(name: String) -> LocalKey[Bool] {
-  local_key(name, fn(b: Bool) { Json.encode(b) }, fn(raw: String) -> Result[Bool, String] { Json.decode(raw) })
+  json_key[Bool](name)
 }
 
 pub struct Locals {

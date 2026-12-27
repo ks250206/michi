@@ -10,7 +10,9 @@ permissions:
 jobs:
   compatibility:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ks250206/shiki-lang
-          ref: 4d892c64ae40366c19cd5c21cc58d3c4c1bbcf28
+          ref: 4035eef42f653e2b321ab59a91e9a6ecc896c72f # v0.13.0
           path: shiki
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -32,6 +34,9 @@ jobs:
         working-directory: shiki
         run: |
           cargo build --locked -p shiki-cli --bin shiki
+          cargo build --locked -p shiki-cli --features stage1-builder --bin stage1
+          target/debug/stage1 "$PWD/target/debug/compiler"
+          echo "SHIKI_STAGE2_BIN=$PWD/target/debug/compiler" >> "$GITHUB_ENV"
           echo "$PWD/target/debug" >> "$GITHUB_PATH"
       - name: Check API, consumers, HTTP, WebSocket, SSG and generated clients
         working-directory: michi
@@ -40,3 +45,11 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/tools" typescript@5.9.3
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
           scripts/ci.sh
+      - name: Run typed JSON routes on Native AOT
+        run: |
+          cd shiki
+          cargo build --release --locked -p shiki-providers
+          cargo build --release --locked -p shiki-host-providers --no-default-features --features tasks,http,http2,websocket,https,db,sql
+          cd ../michi/examples/typed
+          shiki build --target native -o "$RUNNER_TEMP/typed-routes"
+          "$RUNNER_TEMP/typed-routes"

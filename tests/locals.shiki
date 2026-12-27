@@ -7,10 +7,7 @@ pub struct User {
   pub staff: Bool,
 }
 
-fn encode_user(value: User) -> Result[String, String] { Json.encode(value) }
-fn decode_user(raw: String) -> Result[User, String] { Json.decode(raw) }
-
-fn user_key() -> michi.LocalKey[User] { michi.local_key("auth.user", encode_user, decode_user) }
+fn user_key() -> michi.LocalKey[User] { michi.json_key[User]("auth.user") }
 fn trace_key() -> michi.LocalKey[String] { michi.string_key("trace.id") }
 
 struct Trace {}
