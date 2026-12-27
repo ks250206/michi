@@ -1,4 +1,5 @@
 import michi
+import michi.table
 import std.http
 import std.bytes
 
@@ -7,10 +8,7 @@ pub struct User {
   pub staff: Bool,
 }
 
-fn encode_user(value: User) -> Result[String, String] { Json.encode(value) }
-fn decode_user(raw: String) -> Result[User, String] { Json.decode(raw) }
-
-fn user_key() -> michi.LocalKey[User] { michi.local_key("auth.user", encode_user, decode_user) }
+fn user_key() -> michi.LocalKey[User] { michi.json_key[User]("auth.user") }
 fn trace_key() -> michi.LocalKey[String] { michi.string_key("trace.id") }
 
 struct Trace {}
@@ -113,4 +111,12 @@ fn app() -> michi.Router {
   assert michi.get_local(locals, key).unwrap() == Some(42)
   assert michi.set_local(locals, key, 7).is_err()
   assert michi.get_local(locals, michi.bool_key("counter")).is_err()
+}
+
+@test fn table_json_key() {
+  let ctx = michi.Context { req: http.get("/"), params: [], remote_addr: None, .. }
+  let key = table.json_key[User]("auth.user")
+  let locals = table.set_local(ctx.locals, key, User { name: "Mika", staff: true }).unwrap()
+  let user = michi.get_local(locals, user_key()).unwrap().unwrap()
+  assert user.name == "Mika" && user.staff
 }

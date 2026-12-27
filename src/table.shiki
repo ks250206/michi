@@ -3,7 +3,7 @@ module table
 import std.http
 import trie
 import host
-pub import context.{Context, Locals, LocalKey, local_key, string_key, int_key, bool_key, set_local, get_local, Error, default_error, json, json_body, with_json}
+pub import context.{Context, Locals, LocalKey, local_key, json_key, string_key, int_key, bool_key, set_local, get_local, Error, default_error, json, json_body, with_json}
 import context.{BadRequest, MethodNotAllowed, NotFound, Internal}
 
 pub struct Entry[T] {

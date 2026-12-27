@@ -1,36 +1,56 @@
 import std.http
-import michi.table
+import michi
 
-struct Config { greeting: String }
+pub struct Config { pub greeting: String }
+
+fn config_key() -> michi.LocalKey[Config] {
+  michi.json_key[Config]("app.config")
+}
 
 enum Page { Hello, Item, Admin, Private }
 
-async fn dispatch(page: Page, ctx: table.StateContext[Config]) -> Result[http.Response, table.Error] effects { Async } {
-  match page {
-    Private => {
-      if ctx.request.bearer_token() != Some("demo-only") {
-        return Ok(http.empty(401).with_header("www-authenticate", "Bearer"))
-      }
-      ctx.request.text(http.StatusOk, "accepted")
-    },
-    Admin => ctx.request.text(http.StatusOk, "admin"),
-    Item => ctx.request.text(http.StatusOk, ctx.request.param("id")?),
-    Hello => {
-      let name = ctx.request.param_opt("name").unwrap_or("world")
-      ctx.request.text(http.StatusOk, ctx.state.greeting + ", " + name)
-    },
+impl michi.Handler for Page {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    match self {
+      Private => ctx.text(http.StatusOk, "accepted"),
+      Admin => ctx.text(http.StatusOk, "admin"),
+      Item => ctx.text(http.StatusOk, ctx.param("id")?),
+      Hello => {
+        let config = michi.get_local(ctx.locals, config_key())?.ok_or(michi.Internal("missing config"))?
+        ctx.text(http.StatusOk, config.greeting + ", " + ctx.param_opt("name").unwrap_or("world"))
+      },
+    }
   }
 }
 
-pub async fn handle(req: http.Request, _scheme: String, authority: String) -> Result[http.Response, String] effects { Async } {
-  let admin = table.routes[Page]().on("GET", "/hello", Admin)
-  let routes = table.routes[Page]()
-    .on("GET", "/hello/:name?", Hello)
-    .on("GET", "/private", Private)
-    .on("GET", "/items/:id{[0-9]+}", Item)
+struct DemoAuth {}
+impl michi.Middleware for DemoAuth {
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    if ctx.bearer_token() != Some("demo-only") {
+      return Ok(Some(http.empty(401).with_header("www-authenticate", "Bearer")))
+    }
+    Ok(None)
+  }
+}
+
+struct Mark { config: Config }
+impl michi.Middleware for Mark {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    michi.set_local(ctx.locals, config_key(), self.config)
+  }
+  async fn after(self: Self, _ctx: michi.Context, res: http.Response, _elapsed_ns: Int) -> http.Response effects { Async } {
+    res.with_header("x-michi", "router")
+  }
+}
+
+pub async fn handle(req: http.Request, _scheme: String, authority: String) -> Result[http.Response, String] effects { Async, Clock, Network, Console } {
+  let admin = michi.router().get("/hello", Admin)
+  let app = michi.router()
+    .use_mw(Mark { config: Config { greeting: "Hello" } })
+    .get("/hello/:name?", Hello)
+    .on_with("GET", "/private", [DemoAuth {}], Private)
+    .get("/items/:id{[0-9]+}", Item)
     .host("admin.example", admin)
-  let app = table.with_state(routes, Config { greeting: "Hello" })
   app.check()?
-  let res = await table.fetch_with_state(app, req.with_header(":authority", authority), None, dispatch)
-  Ok(res.with_header("x-michi", "table"))
+  Ok(await app.fetch(req.with_header(":authority", authority)))
 }

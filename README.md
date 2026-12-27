@@ -4,13 +4,15 @@
 
 ## 試す
 
-[shiki-lang#763 の実装](https://github.com/ks250206/shiki-lang/tree/4d892c64ae40366c19cd5c21cc58d3c4c1bbcf28) を含む CLI が必要です。動作確認に使ったブランチは `staging/v011-763-http-server-extensions` です。
+[Shiki v0.13.0](https://github.com/ks250206/shiki-lang/tree/v0.13.0) と Edition 2026 を使用します。ソースからビルドする場合は以下の手順を使えます。
 
 ```sh
-git clone --depth 1 -b staging/v011-763-http-server-extensions https://github.com/ks250206/shiki-lang.git ../shiki-lang
+git clone --depth 1 -b v0.13.0 https://github.com/ks250206/shiki-lang.git ../shiki-lang
 cargo build --locked --manifest-path ../shiki-lang/Cargo.toml -p shiki-cli --bin shiki
 export PATH="$PWD/../shiki-lang/target/debug:$PATH"
-shiki test
+export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
+(cd ../shiki-lang && cargo build --locked -p shiki-cli --features stage1-builder --bin stage1 && target/debug/stage1 "$SHIKI_STAGE2_BIN")
+SHIKI_FRONTEND=stage0 shiki test
 (cd examples/loopback && shiki run --policy policy.json)
 cd examples/api
 shiki run --policy policy.json
@@ -50,7 +52,9 @@ impl michi.Handler for Hello {
 }
 ```
 
-Shiki では非同期関数型をフィールドに保存できません。各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
+Shiki v0.13.0 で `SHIKI_STAGE2_BIN` を設定している場合、上の例を利用側のアプリでテストするときも `SHIKI_FRONTEND=stage0 shiki test` を使ってください。通常の `shiki test` では [Shiki #837](https://github.com/ks250206/shiki-lang/issues/837) により `unknown value 'std.serde.native_quote'` が発生することがあります。
+
+各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
 
 - `get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`any` と各 `*_sync`、任意のメソッド用の `on` を提供します。
 - セグメントごとに静的パス、正規表現付きの `:name{式}`、通常の `:name`、末尾の `*path` の順に探索し、パス確定後にメソッドを選びます。末尾のスラッシュは区別します。パスを分割してから一度だけデコードし、不正なエスケープと区切り文字の混入は 400 で拒否します。
@@ -110,7 +114,7 @@ app.check()?
 - 親の `use_mw`、`not_found`、`recover_error` は全体に適用します。`group` と同様、子からは各ルートとそのミドルウェアを引き継ぎます。子に `not_found` または `recover_error` を設定して `group`・`nest`・`host` に渡すと `check()` でエラーになります。子で先に `group` を組み、最後に `host` で登録します。ホストの入れ子や、正規化後に同一になるホストの重複は `check()` でエラーになります。
 - 登録名はポートなしの ASCII ホスト名（国際化ドメインは Punycode）または `[2001:db8::1]` のような角括弧付き IPv6 です。英字の大小と DNS 名末尾のドット1つは区別せず、IPv6 はアドレス値で比較します。ワイルドカードは使えません。リクエストのポートは十進数1〜5桁で 1〜65535 を許可し、ルート選択では無視します。
 - ホスト別ルーティングでは `Host` と `:authority` の両方がない場合、どちらかが重複・不正な場合は 400 です。両方ある場合は正規化した名前とポート（省略の有無を含む）が一致する必要があります。`Forwarded` と `X-Forwarded-Host` は参照しません。ホスト名はクライアントが指定できるため、管理用ルートには別途認証が必要です。
-- HTTP/2 の `:authority` を取得できるアダプターは [WASI の例](examples/wasi/src/main.shiki) のように `req.with_header(":authority", authority)` で渡します。#763 時点の Shiki の `std.web` は HTTP/2 の疑似ヘッダーを公開しないため、通常の `Host` だけを確認できます。`:authority` しかないリクエストはこの入口では 400 になります。
+- HTTP/2 の `:authority` を取得できるアダプターは [WASI の例](examples/wasi/src/main.shiki) のように `req.with_header(":authority", authority)` で渡します。Shiki の `std.web` は HTTP/2 の疑似ヘッダーを公開しないため、通常の `Host` だけを確認できます。`:authority` しかないリクエストはこの入口では 400 になります。
 
 ## アプリの設定やサービスを型付きで渡す
 
@@ -179,7 +183,7 @@ impl michi.Handler for Peer {
 
 - `ctx.locals` はリクエストごとに空から始まります。`set_local` は値を追加した新しい `Locals` を返します。複数の値を渡すときは直前の戻り値に追加してください。`get_local` は未設定なら `Ok(None)`、設定済みなら `Ok(Some(value))` を返します。
 - キーは名前で識別します。機能ごとに名前を分け、同じキーの生成関数を読み書きに使ってください。同じ名前への二重書き込みと変換失敗は `Internal` エラーです。キーの型と書き込む値の型が違う場合はコンパイル時に検出します。
-- `String`、`Int`、`Bool` 用のキーはそれぞれ `string_key`、`int_key`、`bool_key` で作ります。認証済みユーザーなど独自の型には `michi.local_key("auth.user", encode_user, decode_user)` で文字列への変換関数と復元関数を渡します。[Shiki #785](https://github.com/ks250206/shiki-lang/issues/785) の影響を避けるため、JSON 変換は具体的な型ごとに行います。[ユーザー情報と並行リクエストの例](tests/locals.shiki)を参照してください。
+- `String`、`Int`、`Bool` 用のキーはそれぞれ `string_key`、`int_key`、`bool_key` で作ります。独自の型が `Codec` を満たす場合に `michi.json_key[User]("auth.user")` で JSON 変換を任せられます。独自形式には従来の `michi.local_key("auth.user", encode_user, decode_user)` を使えます。[ユーザー情報と並行リクエストの例](tests/locals.shiki)を参照してください。
 - 各層で `prepare_locals`、`before` の順に実行します。`before` が早期応答やエラーを返した場合も、その層で設定済みの値は外側の `after` から読めます。`prepare_locals` が失敗した場合は直前の層までの値を保ちます。どちらも処理を止めた層自身の `after` は呼びません。
 - 既存のミドルウェアは変更不要です。`Context` を直接生成する場合は `michi.Context { req, params: [], remote_addr: None, .. }` のように末尾の `..` で `locals` を初期化します。`michi.table` でも同じキーと読み書き関数が使えます。こちらは `dispatch` 内で明示的に値を渡します。
 
@@ -193,6 +197,42 @@ Codec の型情報を受け取れるトップレベル関数で JSON を変換�
 - `michi.Internal` の詳細は既定の応答に含めません。ルートルーターの `recover_error` と `not_found` でエラー表示を変更できます。
 - `cors(http.cors_options(origin))` を `bearer_auth(verifier)` より先に登録すると、プリフライトを認証前に処理できます。`logger()` は接続元、メソッド、クエリを除いたパス、ステータス、経過時間を記録します。
 - `await michi.rate_limit(60, 60000)?` は IP ごとの固定時間枠を使います。ポートや転送ヘッダーはキーに含めません。既定では直近の 256 IP を保持し、`rate_limit_with_capacity(60, 60000, 4096)` で容量を指定できます。IPv6 は角括弧とポートの有無にかかわらず正規化します。容量に達すると最も長く使われていない IP を追い出すため、追い出された IP のカウントはリセットされます。送信元の種類が多い場合は容量を調整してください。接続元のない要求は 500 になります。テストでは `fetch_from(req, Some("127.0.0.1:1234"))` を使えます。
+
+### 型付き JSON の直接登録（Native AOT）
+
+[拡張パッケージ](typed/src/lib.shiki) は `michi` と一緒に使います。[サンプルの shiki.toml](examples/typed/shiki.toml) のように `michi_json` の依存先をこのリポジトリの `typed` ディレクトリに設定します。
+
+```shiki
+import michi
+import michi_json as typed
+import std.http
+
+pub struct Input { pub name: String }
+struct Create {}
+
+impl typed.JsonHandler[Input] for Create {
+  async fn handle_json(self: Self, ctx: michi.Context, value: Input) -> Result[http.Response, michi.Error] effects { Async } {
+    if value.name.trim().is_empty() {
+      return Err(michi.InvalidInput(422, "json", "name"))
+    }
+    ctx.text(http.StatusCreated, value.name)
+  }
+}
+
+fn routes() -> michi.Router {
+  typed.post_json[Input, Create](michi.router(), "/users", Create {})
+}
+```
+
+従来の `await michi.with_json[Input](ctx, create)` を呼ぶラッパーは省けます。処理を `handle_json` に移し、DTO と実装型を順に指定します。`put_json` と `patch_json` も同じ形です。DTO は `Codec + Send + Sync`、実装は `JsonHandler[Input] + Send + Sync` が必要です。デコード失敗はハンドラを呼ぶ前に 400 とし、入力制約とエラー処理は通常のルートと共有します。
+
+下記のプロバイダーを用意すると、[直接登録の例](examples/typed/src/main.shiki) を実行できます。
+
+```sh
+(cd examples/typed && shiki build --target native -o ../../target-native && ../../target-native)
+```
+
+Shiki v0.13.0 ではこの総称制約を含むパッケージで `shiki run --policy` が拒否され、Core インタプリタでも `Regex.is_match` が未対応です。インタプリタでサーバーを動かす場合は基本パッケージの `with_json` または [契約からの生成](docs/features.md) を利用できます。
 
 ## 認証とブラウザ向け保護
 
@@ -280,9 +320,9 @@ let app = michi.router().use_mw(headers).get_sync("/", Page {})
 
 ## Native AOT と WASI 0.2
 
-#763 のコンパイラでは、コルーチン内の非同期トレイトオブジェクト呼び出しが `SHK-B001` になります。コンパイルするアプリは `michi.table` を直接 import し、ルートにアプリの enum を割り当て、名前付きの非同期関数に渡してください。インタプリタ向けの `michi.router()` も同じテーブルと Context を使用しています。トレイト版の組み込みミドルウェアはこの入口では使えないため、必要な認証などは dispatch 内で実行します。
+[共通のアプリ](examples/wasi/src/main.shiki) は `michi.router()` に非同期 Handler と Middleware を登録します。認証、型付きのリクエスト内データ、エラー応答を同じコードで扱えます。既存の `michi.table` も利用できます。[互換性と移行](docs/compatibility.md) に実行先ごとの制限をまとめています。
 
-- [WASI の例](examples/wasi/src/main.shiki)は `table.fetch_with_state` で HTTP を処理します。Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
+- Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
   - `std.regex` のプロバイダーを含むモジュールは線形メモリを2つ使います。既定のプールでは1つまでのため、スクリプトでは Wasmtime に `-O pooling-allocator=n`、Spin に `--disable-pooling` を指定しています。
 - [Native の例](examples/native/src/main.shiki)は `app.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
 
@@ -292,14 +332,11 @@ examples/wasi/smoke.sh spin
 (cd examples/native && shiki build --target native -o ../../target-native && ../../target-native --policy policy.json)
 ```
 
-これらのビルドには #763 のセルフホストコンパイラを使います。上記のソースから CLI を作った場合は、michi のルートで以下を実行してからビルドしてください。Native 用ホストライブラリのビルドは WASI のみなら省略できます。
+これらのビルドには v0.13.0 のセルフホストコンパイラを使います。上記のソースから CLI を作った場合は、michi のルートで以下を実行してからビルドしてください。Native 用ホストライブラリのビルドは WASI のみなら省略できます。
 
 ```sh
-export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
 (
   cd ../shiki-lang
-  cargo build --locked -p shiki-cli --features stage1-builder --bin stage1
-  target/debug/stage1 "$SHIKI_STAGE2_BIN"
   # WASI 用の std.regex プロバイダー
   rustup target add wasm32-wasip1
   cargo build --release --locked -p shiki-providers --target wasm32-wasip1
