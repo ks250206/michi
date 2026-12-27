@@ -30,7 +30,7 @@
 
 ## v0.13.0 の制限
 
-- `shiki test` で `std.serde` と `Json.encode` を併用すると [#837](https://github.com/ks250206/shiki-lang/issues/837) が発生します。基本パッケージのテストには v0.13.0 のホストインタプリタを `SHIKI_FRONTEND=stage0 shiki test` で選択します。
+- `shiki test` で `std.serde` と `Json.encode` を併用すると [#837](https://github.com/ks250206/shiki-lang/issues/837) が発生します。`SHIKI_STAGE2_BIN` を設定している場合は、michi 本体に加え、`import michi` を使うアプリのテストでも v0.13.0 のホストインタプリタを `SHIKI_FRONTEND=stage0 shiki test` で選択します。
 - `michi_json` は Stage 2 が必要です。[#835](https://github.com/ks250206/shiki-lang/issues/835) のため変換を Codec 制約付きメソッドに分離しています。Core VM の [#836](https://github.com/ks250206/shiki-lang/issues/836) を避けるため、実行テストには Native AOT を使います。
 
 ## 回帰テスト

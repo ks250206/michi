@@ -52,6 +52,8 @@ impl michi.Handler for Hello {
 }
 ```
 
+Shiki v0.13.0 で `SHIKI_STAGE2_BIN` を設定している場合、上の例を利用側のアプリでテストするときも `SHIKI_FRONTEND=stage0 shiki test` を使ってください。通常の `shiki test` では [Shiki #837](https://github.com/ks250206/shiki-lang/issues/837) により `unknown value 'std.serde.native_quote'` が発生することがあります。
+
 各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
 
 - `get`、`post`、`put`、`patch`、`delete`、`head`、`options`、`any` と各 `*_sync`、任意のメソッド用の `on` を提供します。

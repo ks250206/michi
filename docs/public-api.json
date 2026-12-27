@@ -226,6 +226,7 @@
     "table.int_key": "pub fn int_key(name: String) -> LocalKey[Int]",
     "table.json": "pub fn json[T: Codec](status: http.StatusCode, value: T) -> Result[http.Response, Error]",
     "table.json_body": "pub fn json_body[T: Codec](ctx: Context) -> Result[T, Error]",
+    "table.json_key": "pub fn json_key[T: Codec](name: String) -> LocalKey[T]",
     "table.local_key": "pub fn local_key[T](name: String, encode: fn(T) -> Result[String, String], decode: fn(String) -> Result[T, String]) -> LocalKey[T]",
     "table.set_local": "pub fn set_local[T](locals: Locals, key: LocalKey[T], value: T) -> Result[Locals, Error]",
     "table.string_key": "pub fn string_key(name: String) -> LocalKey[String]",
