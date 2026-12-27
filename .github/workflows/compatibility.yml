@@ -58,7 +58,7 @@ jobs:
           version: "51.0.0"
       - uses: fermyon/actions/spin/setup@8849a6c41270af8e9f60f371982eddf33b8e35c9
         with:
-          version: "v4.0.0"
+          version: "v4.4.0"
       - name: Compare Interpreter, Native AOT, Wasmtime and Spin
         run: |
           cd shiki

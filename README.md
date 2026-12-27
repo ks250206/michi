@@ -323,7 +323,7 @@ let app = michi.router().use_mw(headers).get_sync("/", Page {})
 
 [共通のアプリ](examples/wasi/src/main.shiki) は `michi.router()` に非同期 Handler と Middleware を登録します。認証、型付きのリクエスト内データ、エラー応答を同じコードで扱えます。既存の `michi.table` も利用できます。[互換性と移行](docs/compatibility.md) に実行先ごとの制限をまとめています。
 
-- Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
+- Wasmtime 51.0.0 または Spin 4.4.0 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
   - `std.regex` のプロバイダーを含むモジュールは線形メモリを2つ使います。既定のプールでは1つまでのため、スクリプトでは Wasmtime に `-O pooling-allocator=n`、Spin に `--disable-pooling` を指定しています。
 - [Native の例](examples/native/src/main.shiki)は `app.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
 
