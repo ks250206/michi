@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 shiki fmt --check .
+shiki test
 # Keep the host interpreter path tested independently of the Stage 2 extension.
 export SHIKI_FRONTEND=stage0
 shiki check
