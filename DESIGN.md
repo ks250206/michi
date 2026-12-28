@@ -217,7 +217,7 @@ struct CreateUser {
 
 ## 8. 実装ロードマップ
 
-上のコードは設計時の構文案です。実際の登録方法は [README](README.md) と [実行例](examples/) を参照してください。v0.13.0 ではインタプリタとコンパイル先で Handler を共有できます。enum を直接登録する `michi.table` も維持します。
+上のコードは設計時の構文案です。実際の登録方法は [README](README.md) と [実行例](examples/) を参照してください。v0.14.0 ではインタプリタとコンパイル先で Handler を共有できます。enum を直接登録する `michi.table` も維持します。
 
 ### Phase 1 — コアルーター（MVP）
 - [x] `shiki.toml` と基本モジュール構成（`src/lib.shiki`, `src/router.shiki`, `src/table.shiki`, `src/trie.shiki`, `src/context.shiki`）

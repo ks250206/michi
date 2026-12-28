@@ -1,6 +1,6 @@
 # 互換性と移行
 
-現行の 0.x は開発版です。検証環境は Linux x86_64、[Shiki v0.13.0](https://github.com/ks250206/shiki-lang/tree/4035eef42f653e2b321ab59a91e9a6ecc896c72f)、Edition 2026 です。CI ではこのタグのコミットを固定しています。
+現行の 0.x は開発版です。検証環境は Linux x86_64、[Shiki v0.14.0](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.0)、Edition 2026 です。CI ではこのリリースの CLI を SHA-256 で固定しています。
 
 ## v1.0 に向けた互換性の基準
 
@@ -26,12 +26,12 @@
 2. ルート固有の層は on_with または on_sync_with に渡します。認証はハンドラの前に登録し、独自のエラー整形は recover_error に集約します。認証拒否も含めて以前と同じ要求で比較します。
 3. 個別の with_json から移行する場合は [契約生成の例](features.md) または Native AOT 用の [直接登録](../examples/typed/src/main.shiki) を使えます。Error を網羅的に照合するコードは InvalidInput の分岐を追加してください。独自 Middleware は必要に応じて label、needs_body、deadline を実装します。応答本文を加工する層は needs_response_body で true を返します。finish_body は本文の加工が完了した時点で呼ばれます。ストリームでは本文加工層の after と finish_body を実行しません。独自 StreamHandler は従来の stream を維持できます。共通のヘッダー処理を使う場合は stream_with を実装してください。
 
-非同期の登録メソッドは `H: Handler + Send + Sync` を受け取ります。従来の `impl michi.Handler` と `.get("/", Hello {})` などの呼び出しはそのまま使えます。WASI では [#838](https://github.com/ks250206/shiki-lang/issues/838) のため、HTTP の入口と同名の `handle` を動的に呼び出すとビルドに失敗します。これを避けるため、登録時に具体型を保持し、内部では `Dispatch.dispatch` 経由で実行します。低レベルの `michi.router.Action.Call` の中身を直接扱うコードは `handle(ctx)` を `dispatch(ctx)` に変更してください。
+非同期の登録メソッドは `dyn Handler + Send + Sync` を受け取ります。従来の `impl michi.Handler` と `.get("/", Hello {})` などの呼び出しはそのまま使えます。v0.13.0 の [#838](https://github.com/ks250206/shiki-lang/issues/838) を避けるための `michi.router.Dispatch` は廃止しました。低レベルの `michi.router.Action.Call` の中身を直接扱うコードは `dispatch(ctx)` を `handle(ctx)` に変更してください。
 
-## v0.13.0 の制限
+## v0.14.0 の制限
 
-- `shiki test` で `std.serde` と `Json.encode` を併用すると [#837](https://github.com/ks250206/shiki-lang/issues/837) が発生します。`SHIKI_STAGE2_BIN` を設定している場合は、michi 本体に加え、`import michi` を使うアプリのテストでも v0.13.0 のホストインタプリタを `SHIKI_FRONTEND=stage0 shiki test` で選択します。
-- `michi_json` は Stage 2 が必要です。[#835](https://github.com/ks250206/shiki-lang/issues/835) のため変換を Codec 制約付きメソッドに分離しています。Core VM の [#836](https://github.com/ks250206/shiki-lang/issues/836) を避けるため、実行テストには Native AOT を使います。
+- `michi_json` は Stage 2 が必要です。`shiki run` のインタプリタはタスクの起動に対応していないため、実行テストには Native AOT を使います。
+- `michi_json` では `map_err(BadRequest)` のように enum のバリアントを関数として渡すと実行時に失敗するため、クロージャで包んでいます。
 
 ## 回帰テスト
 

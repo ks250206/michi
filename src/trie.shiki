@@ -1,6 +1,6 @@
 module trie
 
-import std.webformat
+import std.url
 import std.regex
 
 // Edge keys combine the parent ID and a segment. A terminal holds indices
@@ -167,7 +167,7 @@ pub fn decode(path: String) -> Result[Array[String], String] {
   }
   let mut parts: Array[String] = []
   for raw in path.split("/") {
-    let part = webformat.decode(raw)?
+    let part = url.decode(raw)?
     if part.contains("/") || part.contains("\\") {
       return Err("encoded path separator")
     }

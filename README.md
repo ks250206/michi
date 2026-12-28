@@ -4,15 +4,14 @@
 
 ## 試す
 
-[Shiki v0.13.0](https://github.com/ks250206/shiki-lang/tree/v0.13.0) と Edition 2026 を使用します。ソースからビルドする場合は以下の手順を使えます。
+[Shiki v0.14.0](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.0) と Edition 2026 を使用します。リリースの CLI には、Native AOT と WASI のビルドに必要なファイルも入っています。
 
 ```sh
-git clone --depth 1 -b v0.13.0 https://github.com/ks250206/shiki-lang.git ../shiki-lang
-cargo build --locked --manifest-path ../shiki-lang/Cargo.toml -p shiki-cli --bin shiki
-export PATH="$PWD/../shiki-lang/target/debug:$PATH"
-export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
-(cd ../shiki-lang && cargo build --locked -p shiki-cli --features stage1-builder --bin stage1 && target/debug/stage1 "$SHIKI_STAGE2_BIN")
-SHIKI_FRONTEND=stage0 shiki test
+# Linux x86_64 の例。ほかの OS の CLI はリリースのページにあります。
+curl -LO https://github.com/ks250206/shiki-lang/releases/download/v0.14.0/shiki-0.14.0-x86_64-unknown-linux-gnu.zip
+unzip shiki-0.14.0-x86_64-unknown-linux-gnu.zip
+export PATH="$PWD/shiki-0.14.0-x86_64-unknown-linux-gnu:$PATH"
+shiki test
 (cd examples/loopback && shiki run --policy policy.json)
 cd examples/api
 shiki run --policy policy.json
@@ -51,8 +50,6 @@ impl michi.Handler for Hello {
   assert res.status == 200
 }
 ```
-
-Shiki v0.13.0 で `SHIKI_STAGE2_BIN` を設定している場合、上の例を利用側のアプリでテストするときも `SHIKI_FRONTEND=stage0 shiki test` を使ってください。通常の `shiki test` では [Shiki #837](https://github.com/ks250206/shiki-lang/issues/837) により `unknown value 'std.serde.native_quote'` が発生することがあります。
 
 各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
 
@@ -232,7 +229,7 @@ fn routes() -> michi.Router {
 (cd examples/typed && shiki build --target native -o ../../target-native && ../../target-native)
 ```
 
-Shiki v0.13.0 ではこの総称制約を含むパッケージで `shiki run --policy` が拒否され、Core インタプリタでも `Regex.is_match` が未対応です。インタプリタでサーバーを動かす場合は基本パッケージの `with_json` または [契約からの生成](docs/features.md) を利用できます。
+Shiki v0.14.0 では、この総称制約を含むパッケージのサーバーを Native AOT か WASI で動かします。`shiki run` でポリシーを使う場合は `--target native` も指定してください。インタプリタでサーバーを動かす場合は、基本パッケージの `with_json` または [契約からの生成](docs/features.md) を利用できます。
 
 ## 認証とブラウザ向け保護
 
@@ -332,19 +329,7 @@ examples/wasi/smoke.sh spin
 (cd examples/native && shiki build --target native -o ../../target-native && ../../target-native --policy policy.json)
 ```
 
-これらのビルドには v0.13.0 のセルフホストコンパイラを使います。上記のソースから CLI を作った場合は、michi のルートで以下を実行してからビルドしてください。Native 用ホストライブラリのビルドは WASI のみなら省略できます。
-
-```sh
-(
-  cd ../shiki-lang
-  # WASI 用の std.regex プロバイダー
-  rustup target add wasm32-wasip1
-  cargo build --release --locked -p shiki-providers --target wasm32-wasip1
-  # Native 用のプロバイダー
-  cargo build --release --locked -p shiki-providers
-  cargo build --release --locked -p shiki-host-providers --no-default-features --features tasks,http,http2,websocket,https,db,sql
-)
-```
+Native のビルドには C コンパイラも必要です。
 
 [設計書](DESIGN.md)は当初の構想とロードマップです。現在の API はこの README とテストを参照してください。
 
