@@ -3,11 +3,18 @@ set -eu
 cd "$(dirname "$0")/.."
 
 shiki fmt --check .
-shiki check
 shiki test
 shiki lint
+# Keep the host interpreter path tested independently of the Stage 2 extension.
+export SHIKI_FRONTEND=stage0
+shiki check
+shiki test
 for example in examples/*; do
-  (cd "$example" && shiki check)
+  if [ "$example" = examples/typed ]; then
+    (cd "$example" && SHIKI_FRONTEND=stage2 shiki check)
+  else
+    (cd "$example" && shiki check)
+  fi
 done
 (cd examples/loopback && shiki run --policy policy.json)
 
@@ -23,6 +30,6 @@ expect_type_mismatch() {
   esac
 }
 
-SHIKI_FRONTEND=stage0 expect_type_mismatch wrong-state "expected Config, found Other"
-SHIKI_FRONTEND=stage0 expect_type_mismatch wrong-local "expected Int, found String"
-expect_type_mismatch wrong-json "does not implement michi_json.JsonHandler[main.Flag]" SHK-T007
+expect_type_mismatch wrong-state "expected Config, found Other"
+expect_type_mismatch wrong-local "expected Int, found String"
+SHIKI_FRONTEND=stage2 expect_type_mismatch wrong-json "does not implement michi_json.JsonHandler[main.Flag]" SHK-T007

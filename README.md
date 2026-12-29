@@ -4,15 +4,13 @@
 
 ## 試す
 
-[Shiki main の 51c83cb](https://github.com/ks250206/shiki-lang/tree/51c83cb45101867aadb9c1361a2b77a87b8ce948) と Edition 2026 を使用します。ソースからビルドする場合は以下の手順を使えます。
+[Shiki v0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1) と Edition 2026 を使用します。リリースの CLI には、Native AOT と WASI のビルドに必要なファイルも入っています。
 
 ```sh
-git clone https://github.com/ks250206/shiki-lang.git ../shiki-lang
-git -C ../shiki-lang checkout --detach 51c83cb45101867aadb9c1361a2b77a87b8ce948
-cargo build --locked --manifest-path ../shiki-lang/Cargo.toml -p shiki-cli --bin shiki
-export PATH="$PWD/../shiki-lang/target/debug:$PATH"
-export SHIKI_STAGE2_BIN="$PWD/../shiki-lang/target/debug/compiler"
-(cd ../shiki-lang && cargo build --locked -p shiki-cli --features stage1-builder --bin stage1 && target/debug/stage1 "$SHIKI_STAGE2_BIN")
+# Linux x86_64 の例。ほかの OS の CLI はリリースのページにあります。
+curl -LO https://github.com/ks250206/shiki-lang/releases/download/v0.14.1/shiki-0.14.1-x86_64-unknown-linux-gnu.zip
+unzip shiki-0.14.1-x86_64-unknown-linux-gnu.zip
+export PATH="$PWD/shiki-0.14.1-x86_64-unknown-linux-gnu:$PATH"
 shiki test
 (cd examples/loopback && shiki run --policy policy.json)
 cd examples/api
@@ -52,8 +50,6 @@ impl michi.Handler for Hello {
   assert res.status == 200
 }
 ```
-
-旧版の Shiki v0.13.0 タグで `SHIKI_STAGE2_BIN` を設定している場合、上の例を利用側のアプリでテストするときも `SHIKI_FRONTEND=stage0 shiki test` を使ってください。通常の `shiki test` では [Shiki #837](https://github.com/ks250206/shiki-lang/issues/837) により `unknown value 'std.serde.native_quote'` が発生することがあります。
 
 各ルートには `Handler` の実装を渡します。設定や共有状態はその値に持たせます。並行処理のために `Send + Sync` が必要です。同期版は `SyncHandler.respond` と `get_sync` などを使います。
 
@@ -227,13 +223,13 @@ fn routes() -> michi.Router {
 
 従来の `await michi.with_json[Input](ctx, create)` を呼ぶラッパーは省けます。処理を `handle_json` に移し、DTO と実装型を順に指定します。`put_json` と `patch_json` も同じ形です。DTO は `Codec + Send + Sync`、実装は `JsonHandler[Input] + Send + Sync` が必要です。デコード失敗はハンドラを呼ぶ前に 400 とし、入力制約とエラー処理は通常のルートと共有します。
 
-[直接登録の例](examples/typed/src/main.shiki) は下記のプロバイダーを用意して Native AOT で実行します。
+公式配布版の CLI で[直接登録の例](examples/typed/src/main.shiki) を実行できます。
 
 ```sh
 (cd examples/typed && shiki build --target native -o ../../target-native && ../../target-native)
 ```
 
-`michi_json` は Stage 2 の総称制約を使います。通常の `shiki run` では [Shiki #873](https://github.com/ks250206/shiki-lang/issues/873) により、ルーターの実行前に `provider call` で停止します。`shiki run --policy` でサーバーを動かす場合は、引き続き基本パッケージの `with_json` または [契約からの生成](docs/features.md) を使ってください。
+直接登録には Stage 2 と Native AOT を使用してください。ポリシーを指定する場合も `shiki run --target native --policy FILE` で実行できます。v0.14.1 の Core VM はこのルーターのタスク起動に、WASI はこの総称メソッドの JSON デコードに対応していません。インタプリタでは基本パッケージの `with_json` または [契約からの生成](docs/features.md) を利用できます。
 
 ## 認証とブラウザ向け保護
 
@@ -323,7 +319,7 @@ let app = michi.router().use_mw(headers).get_sync("/", Page {})
 
 [共通のアプリ](examples/wasi/src/main.shiki) は `michi.router()` に非同期 Handler と Middleware を登録します。認証、型付きのリクエスト内データ、エラー応答を同じコードで扱えます。既存の `michi.table` も利用できます。[互換性と移行](docs/compatibility.md) に実行先ごとの制限をまとめています。
 
-- Wasmtime 51.0.0 または Spin 4.4.0 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
+- Wasmtime 51 または Spin 4.4.0 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
   - `std.regex` のプロバイダーを含むモジュールは線形メモリを2つ使います。既定のプールでは1つまでのため、スクリプトでは Wasmtime に `-O pooling-allocator=n`、Spin に `--disable-pooling` を指定しています。
 - [Native の例](examples/native/src/main.shiki)は `app.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
 
@@ -333,19 +329,7 @@ examples/wasi/smoke.sh spin
 (cd examples/native && shiki build --target native -o ../../target-native && ../../target-native --policy policy.json)
 ```
 
-これらのビルドには 冒頭で指定したリビジョンのセルフホストコンパイラを使います。上記のソースから CLI を作った場合は、michi のルートで以下を実行してからビルドしてください。Native 用ホストライブラリのビルドは WASI のみなら省略できます。
-
-```sh
-(
-  cd ../shiki-lang
-  # WASI 用の std.regex プロバイダー
-  rustup target add wasm32-wasip1
-  cargo build --release --locked -p shiki-providers --target wasm32-wasip1
-  # Native 用のプロバイダー
-  cargo build --release --locked -p shiki-providers
-  cargo build --release --locked -p shiki-host-providers --no-default-features --features tasks,http,http2,websocket,https,db,sql
-)
-```
+Native のビルドには C コンパイラも必要です。
 
 [設計書](DESIGN.md)は当初の構想とロードマップです。現在の API はこの README とテストを参照してください。
 

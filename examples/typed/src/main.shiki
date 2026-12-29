@@ -32,6 +32,8 @@ async fn main() effects { Async, Clock, Network, Console } {
   assert app.check().is_ok()
   for method in ["POST", "PUT"] {
     let req = http.request(method, "/users/42")
+    assert (await app.fetch(req)).status == 400
+    assert (await app.fetch(req.with_json_body("{\"name\":\"Ada\",\"extra\":true}").unwrap())).status == 400
     let good = await app.fetch(req.with_json_body("{\"name\":\"道\"}").unwrap())
     assert good.status == 200
     assert bytes.from_utf8(good.body).unwrap() == "42:道"

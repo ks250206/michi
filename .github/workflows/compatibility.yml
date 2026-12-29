@@ -10,19 +10,10 @@ permissions:
 jobs:
   compatibility:
     runs-on: ubuntu-latest
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    timeout-minutes: 75
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          path: michi
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: ks250206/shiki-lang
-          ref: 51c83cb45101867aadb9c1361a2b77a87b8ce948 # shiki-lang main, PR #870
-          path: shiki
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -30,27 +21,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Build pinned Shiki CLI
-        working-directory: shiki
+      - name: Install pinned Shiki
         run: |
-          cargo build --locked -p shiki-cli --bin shiki
-          cargo build --locked -p shiki-cli --features stage1-builder --bin stage1
-          target/debug/stage1 "$PWD/target/debug/compiler"
-          echo "SHIKI_STAGE2_BIN=$PWD/target/debug/compiler" >> "$GITHUB_ENV"
-          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+          name=shiki-0.14.1-x86_64-unknown-linux-gnu
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$name.zip" \
+            "https://github.com/ks250206/shiki-lang/releases/download/v0.14.1/$name.zip"
+          echo "f3cdfc72660b28d8517eee7fb5d7f67a42c3894cd9e5216755247dcc8d8bba5d  $RUNNER_TEMP/$name.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP/shiki"
+          "$RUNNER_TEMP/shiki/$name/shiki" --version --verbose | grep 'stage2-embedded: true'
+          echo "$RUNNER_TEMP/shiki/$name" >> "$GITHUB_PATH"
       - name: Check API, consumers, HTTP, WebSocket, SSG and generated clients
-        working-directory: michi
         run: |
           python3 -m pip install openapi-spec-validator==0.9.0
           npm install --prefix "$RUNNER_TEMP/tools" typescript@5.9.3
           export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
           scripts/ci.sh
       - name: Run typed JSON routes on Native AOT
+        working-directory: examples/typed
         run: |
-          cd shiki
-          cargo build --release --locked -p shiki-providers
-          cargo build --release --locked -p shiki-host-providers --no-default-features --features tasks,http,http2,websocket,https,db,sql
-          cd ../michi/examples/typed
           shiki build --target native -o "$RUNNER_TEMP/typed-routes"
           "$RUNNER_TEMP/typed-routes"
       - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613
@@ -60,9 +48,4 @@ jobs:
         with:
           version: "v4.4.0"
       - name: Compare Interpreter, Native AOT, Wasmtime and Spin
-        run: |
-          cd shiki
-          rustup target add wasm32-wasip1
-          cargo build --release --locked -p shiki-providers --target wasm32-wasip1
-          cd ../michi
-          python3 scripts/parity.py
+        run: python3 scripts/parity.py
