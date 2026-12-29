@@ -4,13 +4,13 @@
 
 ## 試す
 
-[Shiki v0.14.0](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.0) と Edition 2026 を使用します。リリースの CLI には、Native AOT と WASI のビルドに必要なファイルも入っています。
+[Shiki v0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1) と Edition 2026 を使用します。リリースの CLI には、Native AOT と WASI のビルドに必要なファイルも入っています。
 
 ```sh
 # Linux x86_64 の例。ほかの OS の CLI はリリースのページにあります。
-curl -LO https://github.com/ks250206/shiki-lang/releases/download/v0.14.0/shiki-0.14.0-x86_64-unknown-linux-gnu.zip
-unzip shiki-0.14.0-x86_64-unknown-linux-gnu.zip
-export PATH="$PWD/shiki-0.14.0-x86_64-unknown-linux-gnu:$PATH"
+curl -LO https://github.com/ks250206/shiki-lang/releases/download/v0.14.1/shiki-0.14.1-x86_64-unknown-linux-gnu.zip
+unzip shiki-0.14.1-x86_64-unknown-linux-gnu.zip
+export PATH="$PWD/shiki-0.14.1-x86_64-unknown-linux-gnu:$PATH"
 shiki test
 (cd examples/loopback && shiki run --policy policy.json)
 cd examples/api
@@ -223,13 +223,13 @@ fn routes() -> michi.Router {
 
 従来の `await michi.with_json[Input](ctx, create)` を呼ぶラッパーは省けます。処理を `handle_json` に移し、DTO と実装型を順に指定します。`put_json` と `patch_json` も同じ形です。DTO は `Codec + Send + Sync`、実装は `JsonHandler[Input] + Send + Sync` が必要です。デコード失敗はハンドラを呼ぶ前に 400 とし、入力制約とエラー処理は通常のルートと共有します。
 
-下記のプロバイダーを用意すると、[直接登録の例](examples/typed/src/main.shiki) を実行できます。
+公式配布版の CLI で[直接登録の例](examples/typed/src/main.shiki) を実行できます。
 
 ```sh
 (cd examples/typed && shiki build --target native -o ../../target-native && ../../target-native)
 ```
 
-Shiki v0.14.0 では、この総称制約を含むパッケージのサーバーを Native AOT か WASI で動かします。`shiki run` でポリシーを使う場合は `--target native` も指定してください。インタプリタでサーバーを動かす場合は、基本パッケージの `with_json` または [契約からの生成](docs/features.md) を利用できます。
+直接登録には Stage 2 と Native AOT を使用してください。ポリシーを指定する場合も `shiki run --target native --policy FILE` で実行できます。v0.14.1 の Core VM はこのルーターのタスク起動に、WASI はこの総称メソッドの JSON デコードに対応していません。インタプリタでは基本パッケージの `with_json` または [契約からの生成](docs/features.md) を利用できます。
 
 ## 認証とブラウザ向け保護
 
@@ -319,7 +319,7 @@ let app = michi.router().use_mw(headers).get_sync("/", Page {})
 
 [共通のアプリ](examples/wasi/src/main.shiki) は `michi.router()` に非同期 Handler と Middleware を登録します。認証、型付きのリクエスト内データ、エラー応答を同じコードで扱えます。既存の `michi.table` も利用できます。[互換性と移行](docs/compatibility.md) に実行先ごとの制限をまとめています。
 
-- Wasmtime 51 または Spin 4 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
+- Wasmtime 51 または Spin 4.4.0 と curl があれば下記のスクリプトでビルド、起動、200 と 404 の検査、停止まで実行できます。
   - `std.regex` のプロバイダーを含むモジュールは線形メモリを2つ使います。既定のプールでは1つまでのため、スクリプトでは Wasmtime に `-O pooling-allocator=n`、Spin に `--disable-pooling` を指定しています。
 - [Native の例](examples/native/src/main.shiki)は `app.select` で照合し、`web.StreamIncoming` から接続元と WebSocket を扱います。ストリームの応答と終了は呼び出し側が管理します。
 

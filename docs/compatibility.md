@@ -1,6 +1,6 @@
 # 互換性と移行
 
-現行の 0.x は開発版です。検証環境は Linux x86_64、[Shiki v0.14.0](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.0)、Edition 2026 です。CI ではこのリリースの CLI を SHA-256 で固定しています。
+現行の 0.x は開発版です。検証環境は Linux x86_64、[Shiki v0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1)、Edition 2026 です。CI ではこのリリースの CLI を SHA-256 で固定しています。
 
 ## v1.0 に向けた互換性の基準
 
@@ -15,7 +15,7 @@
 | table と名前付き dispatch | 対応 | 対応 | Wasmtime / Spin |
 | router、非同期 Handler、Middleware、標準エラー | 対応 | 対応 | Wasmtime / Spin |
 | 独自型の LocalKey | json_key または local_key | json_key または local_key | json_key または local_key |
-| michi_json の直接登録 | Core VM に制限あり | 対応 | 未検証 |
+| michi_json の直接登録 | Core VM に制限あり | 対応 | JSON デコード未対応 |
 | 契約から生成した登録アダプタ | 対応 | 未検証 | 未検証 |
 | 接続元、WebSocket | serve_stream | transport と std.web | ホストに依存、保証外 |
 | ファイル | 静的配信・SSG | ホストの権限に依存 | Python による生成をホスト側で実行 |
@@ -28,13 +28,13 @@
 
 非同期の登録メソッドは `dyn Handler + Send + Sync` を受け取ります。従来の `impl michi.Handler` と `.get("/", Hello {})` などの呼び出しはそのまま使えます。v0.13.0 の [#838](https://github.com/ks250206/shiki-lang/issues/838) を避けるための `michi.router.Dispatch` は廃止しました。低レベルの `michi.router.Action.Call` の中身を直接扱うコードは `dispatch(ctx)` を `handle(ctx)` に変更してください。
 
-## v0.14.0 の制限
+## v0.14.1 の制限
 
-- `michi_json` は Stage 2 が必要です。`shiki run` のインタプリタはタスクの起動に対応していないため、実行テストには Native AOT を使います。
-- `michi_json` では `map_err(BadRequest)` のように enum のバリアントを関数として渡すと実行時に失敗するため、クロージャで包んでいます。
+- `michi_json` の直接登録には Stage 2 が必要です。`shiki run --policy FILE` は Stage 2 でも受理されますが、このルーターでは Core VM が `Task.spawn` を実行できません。`shiki run --target native --policy FILE` を使用してください。
+- [型付き JSON の例](../examples/typed/src/main.shiki) を WASI の HTTP ハンドラにすると、`json_body[T]` の `Json.decode` で `SHK-B001` になります。[Shiki ADR 0410](https://github.com/ks250206/shiki-lang/blob/v0.14.1/specification/0410-codec-generic-methods-and-typed-async-handlers.md) にある `Codec` 制約付きメソッドの制限です。通常の `dyn Handler` や `json_key` を使うルートは WASI でも検査しています。
 
 ## 回帰テスト
 
-`scripts/test.sh` は優先順位、エラー、層の順序、別パッケージからの利用、WebSocket、誤った型の拒否を検査します。`SHIKI_FRONTEND=stage0 python3 scripts/api_check.py` は shiki doc の公開型、関数、メソッド、再エクスポートを [基準](public-api.json) と照合します。意図した変更は内容をレビューし、移行手順と合わせて `--update` で更新します。CI はサンプルを独立したパッケージとして検査・実行し、生成物の差分も検査します。
+`scripts/test.sh` は優先順位、エラー、層の順序、別パッケージからの利用、WebSocket、誤った型の拒否を検査します。`python3 scripts/api_check.py` は shiki doc の公開型、関数、メソッド、再エクスポートを [基準](public-api.json) と照合します。意図した変更は内容をレビューし、移行手順と合わせて `--update` で更新します。CI は既定のフロントエンドで lint と公開 API の検査を行います。サンプルは独立したパッケージとして検査・実行し、生成物の差分も検査します。
 
 [README](../README.md) のコンパイル環境と Wasmtime、Spin を用意し、`python3 scripts/parity.py` を実行すると、共通のアプリに同じ6件の要求を送り、ステータス、本文、アプリ指定ヘッダー、Allow、WWW-Authenticate、Content-Type を照合します。実行先ごとの Date や転送方式は比較から除きます。

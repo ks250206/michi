@@ -4,11 +4,11 @@ cd "$(dirname "$0")/.."
 
 shiki fmt --check .
 shiki test
+shiki lint
 # Keep the host interpreter path tested independently of the Stage 2 extension.
 export SHIKI_FRONTEND=stage0
 shiki check
 shiki test
-shiki lint
 for example in examples/*; do
   if [ "$example" = examples/typed ]; then
     (cd "$example" && SHIKI_FRONTEND=stage2 shiki check)

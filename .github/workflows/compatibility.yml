@@ -23,10 +23,10 @@ jobs:
           node-version: '24'
       - name: Install pinned Shiki
         run: |
-          name=shiki-0.14.0-x86_64-unknown-linux-gnu
+          name=shiki-0.14.1-x86_64-unknown-linux-gnu
           curl -sSfL --retry 3 -o "$RUNNER_TEMP/$name.zip" \
-            "https://github.com/ks250206/shiki-lang/releases/download/v0.14.0/$name.zip"
-          echo "77e18a1d3379bf20c9775d8831e7809557f62cea09b3cf4b16b904e188937312  $RUNNER_TEMP/$name.zip" | sha256sum -c -
+            "https://github.com/ks250206/shiki-lang/releases/download/v0.14.1/$name.zip"
+          echo "f3cdfc72660b28d8517eee7fb5d7f67a42c3894cd9e5216755247dcc8d8bba5d  $RUNNER_TEMP/$name.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP/shiki"
           "$RUNNER_TEMP/shiki/$name/shiki" --version --verbose | grep 'stage2-embedded: true'
           echo "$RUNNER_TEMP/shiki/$name" >> "$GITHUB_PATH"
@@ -41,3 +41,11 @@ jobs:
         run: |
           shiki build --target native -o "$RUNNER_TEMP/typed-routes"
           "$RUNNER_TEMP/typed-routes"
+      - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613
+        with:
+          version: "51.0.0"
+      - uses: fermyon/actions/spin/setup@8849a6c41270af8e9f60f371982eddf33b8e35c9
+        with:
+          version: "v4.4.0"
+      - name: Compare Interpreter, Native AOT, Wasmtime and Spin
+        run: python3 scripts/parity.py

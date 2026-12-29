@@ -1,5 +1,5 @@
 import std.http
-import michi.{Router, Handler, Context, Error, BadRequest}
+import michi.{Router, Handler, Context, Error, json_body}
 
 pub trait JsonHandler[T] {
   async fn handle_json(self: Self, ctx: Context, value: T) -> Result[http.Response, Error] effects { Async, Clock, Network, Console }
@@ -12,8 +12,7 @@ struct JsonRoute[T, H] {
 
 impl[T: Codec, H: JsonHandler[T]] Handler for JsonRoute[T, H] {
   async fn handle(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
-    let raw = ctx.req.json_body().map_err(fn(message: String) { BadRequest(message) })?
-    let value: T = Json.decode(raw).map_err(fn(message: String) { BadRequest(message) })?
+    let value = json_body[T](ctx)?
     await self.handler.handle_json(ctx, value)
   }
 }
