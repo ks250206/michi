@@ -14,9 +14,10 @@ REVISIONS = {
     "shazo": "054fafabeddf2ee058605e733efaf339f983ddaa",
     "sekisho": "c1d305e2888dff8c22ac76956bdc01d0f92e5679",
     "tehai": "62e5581ca8ff4ea906b1b22e1a765ef6aa1ee8a0",
+    "hikyaku": "e2e2a7d35395329c06434f150a773ee18135c1dc",
     "kura": "249e9f73a0b99465c7498f601e94ea3f27843c78",
     "shiki-ext": "139d903879975ee970a5f82ebf2e3b7859e6b712",
-    "shiki-examples": "5e605791fbd83419f7ee46055113f4b8e7520fa0",
+    "shiki-examples": "23bcb78767052c595fb0e6ecf916dbe9f839ca95",
 }
 
 
@@ -66,8 +67,9 @@ def main():
         bind(root / "keiyaku", ["kensa"])
         bind(root / "sekisho", ["michi"])
         bind(root / "observe_michi", ["michi", "observe"])
-        bind(root / "api", ["michi", "keiyaku", "kensa", "sekisho", "shazo", "tehai", "kura",
-                             "observe", "observe_michi"])
+        bind(root / "hikyaku", ["tehai"])
+        bind(root / "api", ["michi", "keiyaku", "kensa", "sekisho", "shazo", "tehai",
+                             "hikyaku", "kura", "observe", "observe_michi"])
 
 
 if __name__ == "__main__":
