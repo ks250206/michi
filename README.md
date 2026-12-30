@@ -237,6 +237,8 @@ fn routes() -> michi.Router {
 
 ## 認証とブラウザ向け保護
 
+[IP 制限、署名付き Cookie、動的 CORS の設定例](docs/features.md#接続元の制限) も参照してください。
+
 ### JWT
 
 `jwt_auth` は `std.jwt` で Bearer トークンを検証します。鍵はサーバー側で管理し、ルートごとに検証方式を固定します。

@@ -1,0 +1,78 @@
+import michi
+import michi.cookie
+import std.bytes
+import std.http
+
+struct Page {}
+impl michi.SyncHandler for Page {
+  fn respond(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    Ok(http.empty(200).with_header("vary", "Accept").with_header("access-control-allow-origin", "*"))
+  }
+}
+
+@test async fn filter_transport_peer() effects { Async, Clock, Network, Console } {
+  let guard = michi.ip_restriction(["192.0.2.0/24", "2001:db8::/32"], ["192.0.2.1", "2001:db8:1::/48"]).unwrap()
+  let app = michi.router().on_sync_with("GET", "/local", [guard], Page {}).get_sync("/", Page {})
+  let req = http.get("/local").with_header("x-forwarded-for", "192.0.2.2")
+  assert (await app.fetch(req)).status == 403
+  assert (await app.fetch(http.get("/"))).status == 200
+  for (addr, status) in [("192.0.2.0", 200), ("192.0.2.255:8080", 200), ("192.0.2.1", 403), ("192.0.3.0", 403), ("2001:db8::1", 200), ("[2001:db8:1::1]:443", 403), ("[::ffff:c000:201]:80", 403), ("::ffff:c000:202", 200), ("localhost", 403), ("", 403)] {
+    assert (await app.fetch_from(req, Some(addr))).status == status
+  }
+  assert michi.ip_restriction(["192.0.2.1/33"], []).is_err()
+  assert michi.ip_restriction([], ["::/129"]).is_err()
+  let outside = michi.router().use_mw(michi.ip_restriction([], ["::1"]).unwrap()).get_sync("/", Page {})
+  assert (await outside.fetch_from(http.get("/"), Some("127.0.0.1"))).status == 200
+  assert (await outside.fetch_from(http.get("/"), Some("example.com"))).status == 403
+}
+
+@test fn signed_values() {
+  let key = bytes.utf8("0123456789abcdef0123456789abcdef").unwrap()
+  let opts = http.CookieOptions { path: "/site", same_site: "Strict", .. }
+  let res = cookie.set_signed(http.empty(200), "prefs", "name=道", key, 1000, opts).unwrap()
+  let header = res.header("set-cookie").unwrap()
+  assert header.contains("Path=/site; SameSite=Strict; Secure; HttpOnly")
+  let pair = header.split(";")[0]
+  let req = http.get("/site")
+  let sent = req.with_header("Cookie", pair)
+  assert cookie.signed(req, "prefs", key, 1) == Ok(None)
+  assert cookie.signed(sent, "prefs", key, 999) == Ok(Some("name=道"))
+  assert cookie.signed(sent, "prefs", key, 1000).is_err()
+  assert cookie.signed(sent.with_header("cookie", pair), "prefs", key, 1).is_err()
+  assert cookie.signed(req.with_header("cookie", pair + "a"), "prefs", key, 1).is_err()
+  let renamed = req.with_header("cookie", "other=" + pair.split_once("=").unwrap().1)
+  assert cookie.signed(renamed, "other", key, 1).is_err()
+  let expired = cookie.delete(http.empty(200), "prefs", opts).unwrap().header("set-cookie").unwrap()
+  assert expired.contains("Path=/site") && expired.contains("Max-Age=0")
+}
+
+struct Site {}
+impl michi.OriginPolicy for Site {
+  fn allows(self: Self, ctx: michi.Context, origin: String) -> Bool {
+    ctx.param_opt("tenant") == Some("blue") && origin == "https://blue.example"
+  }
+}
+
+@test async fn origin_by_tenant() effects { Async, Clock, Network, Console } {
+  assert michi.dynamic_cors(Site {}, "*", "content-type", true).is_err()
+  let policy = michi.dynamic_cors(Site {}, "GET, POST", "content-type", true).unwrap()
+  let app = michi.router().use_mw(policy).get_sync("/:tenant", Page {})
+  let bare = http.get("/blue")
+  let orig = "https://blue.example"
+  let req = bare.with_header("Origin", orig)
+  let ok = await app.fetch(req)
+  assert ok.status == 200 && ok.header_values("access-control-allow-origin") == [orig]
+  assert ok.header("access-control-allow-credentials") == Some("true")
+  assert ok.header_values("vary") == ["Accept", "Origin"]
+  let no_origin = await app.fetch(bare)
+  assert no_origin.header("access-control-allow-origin").is_none()
+  assert no_origin.header_values("vary") == ["Accept", "Origin"]
+  let pre = http.request("OPTIONS", "/blue").with_header("access-control-request-method", "GET").with_header("origin", orig)
+  let yes = await app.fetch(pre.with_header("access-control-request-headers", "Content-Type"))
+  assert yes.status == 204 && yes.header("access-control-allow-origin") == Some(orig)
+  for bad in [pre.with_header("access-control-request-headers", "X-Other"), http.request("DELETE", "/blue").with_header("origin", orig), http.get("/red").with_header("origin", orig), req.with_header("origin", orig), bare.with_header("origin", "*"), pre.with_header("origin", orig), pre.with_header("access-control-request-method", "DELETE")] {
+    let denied = await app.fetch(bad)
+    assert denied.status == 403 && denied.header("access-control-allow-origin").is_none()
+    assert denied.header("vary") == Some("Origin")
+  }
+}
