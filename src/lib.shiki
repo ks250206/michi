@@ -11,3 +11,5 @@ pub import tracing.{IdGenerator, request_id, request_id_with, trace_id}
 pub import router.{timeout, Deadline}
 pub import router.{RouteInfo}
 pub import router.{App, app, dispatch, BodyLimit, body_limit}
+pub import middleware.{IpRestriction, ip_restriction}
+pub import origin.{OriginPolicy, DynamicCors, dynamic_cors}

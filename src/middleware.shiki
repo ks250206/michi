@@ -150,3 +150,75 @@ impl Middleware for RateLimit {
     }
   }
 }
+
+struct Networks {
+  v4: Array[ip.Cidr4],
+  v6: Array[ip.Cidr6],
+}
+
+fn networks(values: Array[String]) -> Result[Networks, String] {
+  let mut v4: Array[ip.Cidr4] = []
+  let mut v6: Array[ip.Cidr6] = []
+  for value in values {
+    let suffix = if value.contains("/") { "" } else if value.contains(":") { "/128" } else { "/32" }
+    if value.contains(":") {
+      v6 = v6.push(ip.parse_cidr6(value + suffix)?)
+    } else {
+      v4 = v4.push(ip.parse_cidr4(value + suffix)?)
+    }
+  }
+  Ok(Networks { v4, v6 })
+}
+
+fn member4(rules: Networks, addr: ip.Ipv4) -> Bool {
+  for rule in rules.v4 {
+    if rule.contains(addr) {
+      return true
+    }
+  }
+  false
+}
+
+fn member6(rules: Networks, addr: ip.Ipv6) -> Bool {
+  for rule in rules.v6 {
+    if rule.contains(addr) {
+      return true
+    }
+  }
+  if let Some(v4) = addr.to_ipv4_mapped() {
+    return member4(rules, v4)
+  }
+  false
+}
+
+pub struct IpRestriction {
+  allow: Networks,
+  deny: Networks,
+  any: Bool,
+}
+
+pub fn ip_restriction(allow: Array[String], deny: Array[String]) -> Result[IpRestriction, String] {
+  Ok(IpRestriction { allow: networks(allow)?, deny: networks(deny)?, any: allow.is_empty() })
+}
+
+impl Middleware for IpRestriction {
+  fn label(self: Self) -> String { "IpRestriction" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
+    let denied = HttpError(403, "Forbidden")
+    let raw = ctx.remote_addr.ok_or(denied)?
+    let addr = peer_ip(raw).ok().ok_or(denied)?
+    if addr.starts_with("[") {
+      let inner = addr.substring(1, addr.len() - 1).ok_or(denied)?
+      let v6 = ip.parse_v6(inner).ok().ok_or(denied)?
+      if member6(self.deny, v6) || (!self.any && !member6(self.allow, v6)) {
+        return Err(denied)
+      }
+    } else {
+      let v4 = ip.parse_v4(addr).ok().ok_or(denied)?
+      if member4(self.deny, v4) || (!self.any && !member4(self.allow, v4)) {
+        return Err(denied)
+      }
+    }
+    Ok(None)
+  }
+}

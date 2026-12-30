@@ -1,0 +1,32 @@
+module cookie
+
+import std.http
+import std.session
+
+// Bind the cookie name as well as the value and expiration. Never expose
+// the signed text or key in errors.
+pub fn set_signed(res: http.Response, name: String, value: String, key: Array[Int], expires_at: Int, options: http.CookieOptions) -> Result[http.Response, String] {
+  let token = session.sign(key, name + "=" + value, expires_at)?
+  res.set_cookie_with(name, token, options)
+}
+
+pub fn signed(req: http.Request, name: String, key: Array[Int], now: Int) -> Result[Option[String], String] {
+  let mut found: Option[String] = None
+  for (field, token) in req.cookies()? {
+    if field != name { continue }
+    if found.is_some() {
+      return Err("duplicate signed cookie")
+    }
+    let payload = session.verify(key, token, now).ok().ok_or("invalid signed cookie")?
+    let (label, value) = payload.split_once("=").ok_or("invalid signed cookie")?
+    if label != name {
+      return Err("invalid signed cookie")
+    }
+    found = Some(value)
+  }
+  Ok(found)
+}
+
+pub fn delete(res: http.Response, name: String, options: http.CookieOptions) -> Result[http.Response, String] {
+  res.set_cookie_with(name, "", http.CookieOptions { max_age: Some(0), ..options })
+}

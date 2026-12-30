@@ -75,3 +75,30 @@ python3 scripts/test_contract.py
 - Shiki クライアントは api.read に rpc.Local または rpc.Remote と ReadInput を渡します。既知の JSON 応答をステータス別の列挙型で返します。エンコード、通信、未定義のステータス、デコード失敗は rpc.Failure で区別します。Remote は内部 HTTP 向けで、HTTPS や独自認証には rpc.Transport を実装してください。
 - [SDK の例](../examples/contract/smoke.ts) は baseURL、authorization、fetch を指定できます。未定義ステータスは Response を投げます。型はコンパイル時の保証であり、JSON 応答の実行時スキーマ検証は含みません。本文なしの 204 は `"responses": {"204": null}` と定義します。生成したクライアントはこの応答を JSON として読みません。minLength は Unicode コードポイント単位でサーバーが検証します。入力エラー 400・422 は既定では別処理です。
 - テスト環境は Python 3.12、openapi-spec-validator 0.9.0、Node.js 24、TypeScript 5.9.3 です。生成差分、OpenAPI の適合性、型違いの拒否、両クライアントのローカル HTTP 疎通を検査します。
+
+## 接続元の制限
+
+`michi.ip_restriction(["192.0.2.0/24", "2001:db8::/32"], ["192.0.2.1"])?` は許可リストと拒否リストを起動時に解析します。単一 IP と CIDR が使えます。拒否を優先し、空の許可リストでは拒否対象以外の有効な IP を許可します。IPv4 射影 IPv6 は両方の規則に照合します。
+
+接続元を取得できる `serve_stream` または信頼できるピアを指定した `fetch_from` で使います。接続元が不明、不正、あるいはホスト名の場合は 403 です。Forwarded や X-Forwarded-For は参照しません。プロキシ配下では直近のプロキシの IP が対象です。
+
+## 署名付き Cookie
+
+`import michi.cookie` で使えます。値と名前、期限を `std.session` で署名します。署名は暗号化を提供しません。機密情報はサーバー側に保管し、32 バイト以上の秘密鍵をアプリ側で管理します。
+
+```shiki
+let opts = http.CookieOptions { path: "/site", same_site: "Strict", .. }
+let res = cookie.set_signed(http.empty(204), "prefs", "ja", key, now + 3600, opts)?
+let value = cookie.signed(req, "prefs", key, now)?
+let cleared = cookie.delete(http.empty(204), "prefs", opts)?
+```
+
+`now` と期限は同じ単位の絶対時刻です。上の例は Unix 秒を使います。CookieOptions の max_age はブラウザでの保存期間として別に設定できます。未設定の Cookie は Ok(None)、同名の重複・署名不正・期限切れは Err です。削除には発行時と同じパスを指定します。
+
+## 動的 CORS
+
+`michi.OriginPolicy` の `allows(ctx, origin)` で照合済みのパスやテナントごとに許可するオリジンを決めます。`michi.dynamic_cors(Site {}, "GET, POST", "content-type", true)?` を認証やキャッシュの外側で登録します。最後の引数は資格情報の使用許可です。固定 CORS と併用せず、同一オリジンのブラウザ要求に必要な Origin も許可してください。
+
+通常の要求とプリフライトには同じメソッド・オリジン判定を適用します。Origin は正規形の HTTP(S) オリジン 1 件が必要です。プリフライトでは要求ヘッダーも照合します。資格情報ありのワイルドカード設定は登録時に拒否します。許可したオリジンだけを反映し、既存の Vary に Origin を加えます。Origin のない通常要求は CORS の許可ヘッダーを付けずに通すため、認証と CSRF 対策は別途設定してください。
+
+[実行可能なテスト](../tests/http_tools.shiki) に3機能の例があります。

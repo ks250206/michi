@@ -1,0 +1,110 @@
+module origin
+
+import std.http
+import security
+import context.{Context, Error}
+import router.{Middleware}
+
+pub trait OriginPolicy {
+  fn allows(self: Self, ctx: Context, origin: String) -> Bool
+}
+
+pub struct DynamicCors {
+  policy: dyn OriginPolicy + Send + Sync,
+  options: http.CorsOptions,
+  credentials: Bool,
+}
+
+pub fn dynamic_cors(policy: dyn OriginPolicy + Send + Sync, methods: String, headers: String, credentials: Bool) -> Result[DynamicCors, String] {
+  let options = http.CorsOptions { allow_origin: "", allow_methods: methods, allow_headers: headers }
+  let _ = http.empty(204).with_cors_options(options)?
+  if credentials {
+    for value in [methods, headers] {
+      for token in value.split(",") {
+        if token.trim() == "*" {
+          return Err("wildcard with credentials")
+        }
+      }
+    }
+  }
+  Ok(DynamicCors { policy, options, credentials })
+}
+
+fn vary(res: http.Response) -> http.Response {
+  for name in res.header_values("vary").join(",").split(",") {
+    if ["*", "origin"].contains(name.trim().to_lower()) {
+      return res
+    }
+  }
+  res.with_header("vary", "Origin")
+}
+
+fn apply(layer: DynamicCors, res: http.Response, value: String) -> http.Response {
+  let mut headers: Array[(String, String)] = []
+  for pair in res.headers {
+    if !pair.0.to_lower().starts_with("access-control-allow-") { headers = headers.push(pair) }
+  }
+  let clean = vary(http.Response { headers, ..res })
+  if value.is_empty() {
+    return clean
+  }
+  let opts = http.CorsOptions { allow_origin: value, ..layer.options }
+  let reply = clean.with_cors_options(opts).unwrap_or(http.empty(500))
+  if layer.credentials { reply.with_header("access-control-allow-credentials", "true") } else { reply }
+}
+
+fn permits(values: String, target: String, wildcard: Bool) -> Bool {
+  if target.is_empty() || target == "*" {
+    return false
+  }
+  for item in values.split(",") {
+    let name = item.trim()
+    if name == target || (wildcard && name == "*") {
+      return true
+    }
+  }
+  false
+}
+
+impl Middleware for DynamicCors {
+  fn label(self: Self) -> String { "DynamicCors" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
+    let origins = ctx.req.header_values("origin")
+    let requested = ctx.req.header_values("access-control-request-method")
+    let preflight = ctx.req.method == "OPTIONS" && !requested.is_empty()
+    if origins.is_empty() && !preflight {
+      return Ok(None)
+    }
+    let denied = vary(http.empty(403))
+    if origins.len() != 1 || security.csrf(origins[0]).is_err() {
+      return Ok(Some(denied))
+    }
+    let policy = self.policy
+    if !policy.allows(ctx, origins[0]) {
+      return Ok(Some(denied))
+    }
+    if preflight && requested.len() != 1 {
+      return Ok(Some(denied))
+    }
+    let method = if preflight { requested[0] } else { ctx.req.method }
+    if !permits(self.options.allow_methods, method, !self.credentials) {
+      return Ok(Some(denied))
+    }
+    if preflight {
+      let allowed = self.options.allow_headers.to_lower()
+      for field in ctx.req.header_values("access-control-request-headers") {
+        for part in field.split(",") {
+          let name = part.trim().to_lower()
+          if !permits(allowed, name, !self.credentials && name != "authorization") {
+            return Ok(Some(denied))
+          }
+        }
+      }
+      return Ok(Some(apply(self, http.empty(204), origins[0])))
+    }
+    Ok(None)
+  }
+  async fn after(self: Self, ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    apply(self, res, ctx.header("origin").unwrap_or(""))
+  }
+}
