@@ -9,11 +9,12 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISIONS = {
-    "kensa": "f5a81e710219eff942d804a4db6fa757c2a32ef0",
-    "keiyaku": "ca61ea335e79dfd93522b09aef31c2f6349f2047",
-    "shazo": "3b5739c780629f36eacfcc62b94a68aa0b01497b",
-    "sekisho": "7e378a1ee3cc8e0a6a35f3cac0fd5aa7b0fdbc89",
-    "shiki-examples": "460ab34b90089cb7bf2ba9f5207cdb29cde10186",
+    "kensa": "2b01c38ccba37c76d56241f3348d01b8eff2c96a",
+    "keiyaku": "a344795df6b532034f9b0a463c050c5a62d7e2a4",
+    "shazo": "cf1b228b30c114cda4504551a7543cdf33f97abf",
+    "sekisho": "60616442b481e1de6ebf2b973589046d20ee1b68",
+    "shiki-ext": "a050ffba300b80dd98a1b82948c45833c69b1a3d",
+    "shiki-examples": "51e7db7a8d19faf941aafe2dc201404aa38fb1d1",
 }
 
 
@@ -58,9 +59,12 @@ def main():
         for name, revision in REVISIONS.items():
             checkout(root, name, "HEAD" if options.latest else revision)
         shutil.copytree(root / "shiki-examples/room-booking/api", root / "api")
+        for name in ("observe", "observe_michi"):
+            shutil.copytree(root / "shiki-ext" / name, root / name)
         bind(root / "keiyaku", ["kensa"])
         bind(root / "sekisho", ["michi"])
-        bind(root / "api", ["michi", "keiyaku", "kensa", "sekisho", "shazo"])
+        bind(root / "observe_michi", ["michi", "observe"])
+        bind(root / "api", ["michi", "keiyaku", "kensa", "sekisho", "shazo", "observe", "observe_michi"])
 
 
 if __name__ == "__main__":
