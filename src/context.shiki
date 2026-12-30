@@ -123,6 +123,8 @@ pub struct Context {
   pub req: http.Request,
   pub params: Array[(String, String)],
   pub remote_addr: Option[String],
+  // The registered pattern, such as "/users/:id". None when no route matched.
+  pub route: Option[String] = None,
   pub locals: Locals = Locals { values: Map.new() },
 }
 

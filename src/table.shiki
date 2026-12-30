@@ -148,7 +148,7 @@ impl[T] Table[T] {
     if selected.is_none() { selected = methods.get("*") }
     if let Some(index) = selected {
       let entry = entries[index]
-      let ctx = Context { params: trie.captures(entry.path, parts), ..base }
+      let ctx = Context { params: trie.captures(entry.path, parts), route: Some(entry.path), ..base }
       return (Found(entry.target, ctx), ctx)
     }
     let mut allow = methods.keys().collect()
@@ -162,7 +162,7 @@ impl[T] Table[T] {
       if target == "HEAD" && index.is_none() { index = methods.get("GET") }
       if let Some(i) = index {
         let entry = entries[i]
-        let ctx = Context { params: trie.captures(entry.path, parts), ..base }
+        let ctx = Context { params: trie.captures(entry.path, parts), route: Some(entry.path), ..base }
         return (Automatic(res, Some(entry.target)), ctx)
       }
       return (Automatic(res, None), base)

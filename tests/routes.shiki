@@ -146,3 +146,35 @@ impl michi.SyncHandler for Posts {
   let res = await app.fetch(http.post("/items/new"))
   assert res.status == 405 && res.header("allow") == Some("GET, HEAD")
 }
+
+struct ShowRoute {}
+
+impl michi.SyncHandler for ShowRoute {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    ctx.text(http.StatusOk, ctx.route.unwrap_or("-"))
+  }
+}
+
+struct RouteHeader {}
+
+impl michi.Middleware for RouteHeader {
+  async fn after(self: Self, ctx: michi.Context, res: http.Response, _elapsed_ns: Int) -> http.Response effects { Async } {
+    res.with_header("x-route", ctx.route.unwrap_or("-"))
+  }
+}
+
+@test async fn matched_route_pattern() effects { Async, Clock, Network, Console } {
+  let users = michi.router().get_sync("/:id", ShowRoute {})
+  let api = michi.router().use_mw(RouteHeader {})
+    .group("/users", users)
+    .get_sync("/posts/:slug?", ShowRoute {})
+  for (path, want) in [("/users/42?tab=1", "/users/:id"), ("/posts", "/posts/:slug?"), ("/posts/a", "/posts/:slug?")] {
+    let res = await api.fetch(http.get(path))
+    assert bytes.from_utf8(res.body) == Ok(want)
+    assert res.header("x-route") == Some(want)
+  }
+  // Never expose the raw path as a route when nothing matched.
+  for req in [http.get("/missing/42"), http.post("/users/42")] {
+    assert (await api.fetch(req)).header("x-route") == Some("-")
+  }
+}
