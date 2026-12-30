@@ -347,4 +347,4 @@ Native のビルドには C コンパイラも必要です。
 
 ## License
 
-MIT
+[MIT](LICENSE) ・ [変更履歴](CHANGELOG.md)
