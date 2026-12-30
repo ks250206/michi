@@ -87,6 +87,7 @@ pub struct Context {
   pub req: http.Request,
   pub params: Array[(String, String)],
   pub remote_addr: Option[String],
+  pub route: Option[String] = None,
   pub locals: Locals, // リクエストごとに初期化
 }
 ```

@@ -12,6 +12,7 @@
 - Interpreter・Native AOT・WASI で共用する Router と、Native AOT 向けの型付き JSON 登録 `michi_json` ([#33](https://github.com/ks250206/michi/pull/33))
 - 型付きの `michi.dispatch`、本文の上限、認可条件の合成（`michi.guard`） ([#60](https://github.com/ks250206/michi/pull/60))
 - 接続元の IP 制限、署名付き Cookie、リクエストごとの CORS 判定 ([#61](https://github.com/ks250206/michi/pull/61))
+- 一致したルートの登録パターンを取得できる `Context.route`
 
 ### 変更
 
