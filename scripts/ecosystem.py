@@ -10,11 +10,13 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 REVISIONS = {
     "kensa": "2b01c38ccba37c76d56241f3348d01b8eff2c96a",
-    "keiyaku": "a344795df6b532034f9b0a463c050c5a62d7e2a4",
-    "shazo": "cf1b228b30c114cda4504551a7543cdf33f97abf",
-    "sekisho": "60616442b481e1de6ebf2b973589046d20ee1b68",
-    "shiki-ext": "a050ffba300b80dd98a1b82948c45833c69b1a3d",
-    "shiki-examples": "51e7db7a8d19faf941aafe2dc201404aa38fb1d1",
+    "keiyaku": "5810ea7df360a79122f45a6de4206c52ba91272c",
+    "shazo": "054fafabeddf2ee058605e733efaf339f983ddaa",
+    "sekisho": "c1d305e2888dff8c22ac76956bdc01d0f92e5679",
+    "tehai": "62e5581ca8ff4ea906b1b22e1a765ef6aa1ee8a0",
+    "kura": "249e9f73a0b99465c7498f601e94ea3f27843c78",
+    "shiki-ext": "139d903879975ee970a5f82ebf2e3b7859e6b712",
+    "shiki-examples": "5e605791fbd83419f7ee46055113f4b8e7520fa0",
 }
 
 
@@ -64,7 +66,8 @@ def main():
         bind(root / "keiyaku", ["kensa"])
         bind(root / "sekisho", ["michi"])
         bind(root / "observe_michi", ["michi", "observe"])
-        bind(root / "api", ["michi", "keiyaku", "kensa", "sekisho", "shazo", "observe", "observe_michi"])
+        bind(root / "api", ["michi", "keiyaku", "kensa", "sekisho", "shazo", "tehai", "kura",
+                             "observe", "observe_michi"])
 
 
 if __name__ == "__main__":
