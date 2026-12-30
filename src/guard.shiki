@@ -1,0 +1,86 @@
+module guard
+
+import std.http
+import router.{Middleware}
+import context.{Context, Error, Forbidden}
+import table
+
+// A negative decision can be combined. An error always terminates evaluation.
+pub trait Guard {
+  async fn allows(self: Self, ctx: Context) -> Result[Bool, Error] effects { Async, Clock, Network, Console }
+}
+
+pub struct Group {
+  all: Bool,
+  checks: Array[dyn Guard + Send + Sync],
+}
+
+pub fn every(checks: Array[dyn Guard + Send + Sync]) -> Group {
+  Group { all: true, checks }
+}
+
+pub fn some(checks: Array[dyn Guard + Send + Sync]) -> Group {
+  Group { all: false, checks }
+}
+
+impl Guard for Group {
+  async fn allows(self: Self, ctx: Context) -> Result[Bool, Error] effects { Async, Clock, Network, Console } {
+    if self.checks.is_empty() {
+      return Ok(false)
+    }
+    for check in self.checks {
+      let allowed = await check.allows(ctx)?
+      if allowed != self.all {
+        return Ok(allowed)
+      }
+    }
+    Ok(self.all)
+  }
+}
+
+// A skipped check must never count as success inside some(). Conditional
+// enforcement therefore returns Middleware, not another Guard.
+pub struct Require {
+  condition: Option[dyn Guard + Send + Sync],
+  excluded: Option[table.Table[Bool]],
+  check: dyn Guard + Send + Sync,
+}
+
+pub fn require(check: dyn Guard + Send + Sync) -> Require {
+  Require { condition: None, excluded: None, check }
+}
+
+pub fn when(condition: dyn Guard + Send + Sync, check: dyn Guard + Send + Sync) -> Require {
+  Require { condition: Some(condition), excluded: None, check }
+}
+
+pub fn except(paths: Array[String], check: dyn Guard + Send + Sync) -> Result[Require, String] {
+  let mut exclusions = table.routes[Bool]()
+  for path in paths { exclusions = exclusions.on("*", path, true) }
+  exclusions.check()?
+  Ok(Require { condition: None, excluded: Some(exclusions), check })
+}
+
+impl Middleware for Require {
+  fn label(self: Self) -> String { "Require" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async, Clock, Network, Console } {
+    if let Some(paths) = self.excluded {
+      match paths.select(ctx.req, ctx.remote_addr) {
+        table.Found(_, _) => return Ok(None),
+        table.Rejected(err) => return Err(err),
+        _ => (),
+      }
+    }
+    if let Some(test) = self.condition {
+      let applies = await test.allows(ctx)?
+      if !applies {
+        return Ok(None)
+      }
+    }
+    let check = self.check
+    if await check.allows(ctx)? {
+      return Ok(None)
+    }
+    Err(Forbidden("Forbidden"))
+  }
+}

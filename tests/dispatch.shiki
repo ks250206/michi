@@ -1,0 +1,65 @@
+import michi
+import michi.table
+import std.http
+import std.bytes
+
+enum Route { Read, Reject, Slow }
+
+struct Mark { name: String }
+impl michi.Middleware for Mark {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    michi.set_local(ctx.locals, michi.string_key(self.name), self.name)
+  }
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    if ctx.header("stop") == Some(self.name) {
+      return Ok(Some(http.empty(401)))
+    }
+    Ok(None)
+  }
+  async fn after(self: Self, _ctx: michi.Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    res.with_header("x-step", self.name)
+  }
+}
+
+async fn handle(route: Route, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock } {
+  assert ctx.header("stop").is_none()
+  match route {
+    Reject => Err(michi.Forbidden("denied")),
+    Slow => {
+      let _ = await Task.sleep(250)
+      Ok(http.empty(200))
+    },
+    Read => {
+      let mark = michi.get_local(ctx.locals, michi.string_key("outer"))?.unwrap()
+      ctx.text(http.StatusOk, mark + ctx.param("id")? + ctx.remote_addr.unwrap_or("-"))
+    },
+  }
+}
+
+@test async fn named_dispatch() effects { Async, Clock, Network, Console } {
+  let sub = table.routes[Route]().on("GET", "/:id", Read).on("GET", "/error", Reject).on("GET", "/slow", Slow)
+  let routes = table.routes[Route]().group("/v1", sub)
+  let api = michi.app(routes).use_mw(Mark { name: "outer" }).use_mw(Mark { name: "inner" })
+  let req = http.get("/v1/42")
+  let good = await michi.dispatch(api, req, Some("peer"), handle)
+  assert bytes.from_utf8(good.body) == Ok("outer42peer")
+  assert good.header_values("x-step") == ["inner", "outer"]
+  let denied = await michi.dispatch(api, req.with_header("stop", "inner"), None, handle)
+  assert denied.status == 401 && denied.header_values("x-step") == ["outer"]
+  for (method, path, status) in [("GET", "/v1/error", 403), ("GET", "/missing", 404), ("POST", "/v1/42", 405), ("OPTIONS", "/v1/42", 204), ("HEAD", "/v1/42", 200), ("HEAD", "/v1/error", 403)] {
+    let res = await michi.dispatch(api, http.request(method, path), None, handle)
+    assert res.status == status && res.header_values("x-step") == ["inner", "outer"]
+    if method == "HEAD" {
+      assert res.body.is_empty()
+    }
+    if status == 405 || status == 204 {
+      assert res.header("allow") == Some("GET, HEAD")
+    }
+  }
+  let invalid = michi.app(routes.on("GET", "/v1/:other", Read))
+  assert invalid.check().is_err()
+  let failed = await michi.dispatch(invalid, http.request("HEAD", "/v1/42"), None, handle)
+  assert failed.status == 500 && failed.body.is_empty()
+  let timed = api.use_mw(michi.timeout(10, http.empty(504)).unwrap())
+  assert (await michi.dispatch(timed, http.get("/v1/slow"), None, handle)).status == 504
+}

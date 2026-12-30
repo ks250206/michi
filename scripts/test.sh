@@ -16,6 +16,7 @@ for example in examples/*; do
     (cd "$example" && shiki check)
   fi
 done
+sh examples/dispatch/run.sh
 (cd examples/loopback && shiki run --policy policy.json)
 
 # Each invalid consumer must fail for the intended type mismatch.
@@ -30,6 +31,7 @@ expect_type_mismatch() {
   esac
 }
 
+expect_type_mismatch wrong-effect "Random effect" SHK-E001
 expect_type_mismatch wrong-state "expected Config, found Other"
 expect_type_mismatch wrong-local "expected Int, found String"
 SHIKI_FRONTEND=stage2 expect_type_mismatch wrong-json "does not implement michi_json.JsonHandler[main.Flag]" SHK-T007

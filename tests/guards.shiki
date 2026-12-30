@@ -1,0 +1,44 @@
+import michi
+import michi.guard
+import std.http
+
+enum Decision { Yes, No, Unavailable, Never }
+
+impl guard.Guard for Decision {
+  async fn allows(self: Self, _ctx: michi.Context) -> Result[Bool, michi.Error] effects { Async } {
+    match self {
+      Yes => Ok(true),
+      No => Ok(false),
+      Unavailable => Err(michi.HttpError(503, "unavailable")),
+      Never => {
+        assert false
+        Ok(false)
+      },
+    }
+  }
+}
+
+struct Page {}
+impl michi.SyncHandler for Page {
+  fn respond(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] { Ok(http.empty(200)) }
+}
+
+@test async fn combine_guards() effects { Async, Clock, Network, Console } {
+  let app = michi.router().use_mw(michi.secure_headers())
+    .on_sync_with("GET", "/either", [guard.require(guard.some([No, Yes, Never]))], Page {})
+    .on_sync_with("GET", "/both", [guard.require(guard.every([Yes, No, Never]))], Page {})
+    .on_sync_with("GET", "/error", [guard.require(guard.some([Unavailable, Never]))], Page {})
+    .on_sync_with("GET", "/empty", [guard.require(guard.every([]))], Page {})
+    .on_sync_with("GET", "/skip", [guard.when(No, Never)], Page {})
+    .on_sync_with("GET", "/nested", [guard.when(Yes, guard.every([Yes, guard.some([Yes])]))], Page {})
+  assert app.check().is_ok()
+  for (path, status) in [("/either", 200), ("/both", 403), ("/error", 503), ("/empty", 403), ("/skip", 200), ("/nested", 200)] {
+    let res = await app.fetch(http.get(path))
+    assert res.status == status && res.header("x-content-type-options") == Some("nosniff")
+  }
+  assert guard.except(["/a", "/a"], No).is_err()
+  let safe = michi.router().use_mw(guard.except(["/health", "/public/*path"], No).unwrap()).get_sync("/*rest", Page {})
+  for (path, status) in [("/health?x=1", 200), ("/public/a/b", 200), ("/publicity", 403), ("/health/a", 403), ("/public%2Fx", 400)] {
+    assert (await safe.fetch(http.get(path))).status == status
+  }
+}

@@ -1,0 +1,35 @@
+import michi
+import michi.table
+import std.http
+import std.bytes
+
+enum Route { Draw, Read }
+pub struct Record { pub id: Int }
+
+async fn run(route: Route, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Random, Database } {
+  match route {
+    Draw => {
+      let Ok(data) = await Random.bytes(8) else {
+        return Err(michi.Internal("random unavailable"))
+      }
+      ctx.text(http.StatusOk, bytes.hex(data).ok().ok_or(michi.Internal("encoding failed"))?)
+    },
+    Read => {
+      let rows: Result[Array[Record], String] = await Db.query("sample", "echo", ctx.param_int("id")?)
+      let data = rows.ok().ok_or(michi.Internal("query failed"))?
+      let row = data.get(0).ok_or(michi.NotFound("missing row"))?
+      ctx.text(http.StatusOk, row.id.to_string())
+    },
+  }
+}
+
+async fn main() effects { Async, Clock, Network, Console, Random, Database } {
+  let routes = table.routes[Route]().on("GET", "/draw", Draw).on("GET", "/items/:id", Read)
+  let api = michi.app(routes).use_mw(michi.secure_headers())
+  assert api.check().is_ok()
+  let res = await michi.dispatch(api, http.get("/items/42"), None, run)
+  assert res.status == 200 && bytes.from_utf8(res.body) == Ok("42")
+  assert res.header("x-content-type-options") == Some("nosniff")
+  let draw = await michi.dispatch(api, http.get("/draw"), None, run)
+  assert draw.status == 200 && draw.body.len() == 16
+}

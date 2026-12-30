@@ -1,0 +1,20 @@
+import michi
+import michi.table
+import std.http
+
+enum Route { Draw }
+
+async fn run(_route: Route, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Random } {
+  let Ok(data) = await Random.bytes(8) else {
+    return Err(michi.Internal("random unavailable"))
+  }
+  ctx.text(http.StatusOk, ctx.param("id")? + ":" + data.len().to_string())
+}
+
+async fn main() effects { Async, Clock, Network, Console } {
+  let routes = table.routes[Route]().on("GET", "/:id", Draw)
+  let api = michi.app(routes).use_mw(michi.secure_headers())
+  assert api.check().is_ok()
+  let res = await michi.dispatch(api, http.get("/42"), None, run)
+  assert res.status == 200 && res.header("x-content-type-options") == Some("nosniff")
+}

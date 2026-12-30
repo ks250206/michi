@@ -1,0 +1,11 @@
+{
+  "random": true,
+  "databases": {
+    "sample": {
+      "driver": "sqlite",
+      "path": "data.db",
+      "read_only": true,
+      "statements": {"echo": "SELECT ?1 AS id"}
+    }
+  }
+}
