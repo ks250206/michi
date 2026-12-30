@@ -65,6 +65,6 @@ let app = michi.router().use_mw(guard.except(["/health", "/public/*path"], acces
 
 ## 外部パッケージの検査
 
-`python3 scripts/ecosystem.py` は一時ディレクトリに依存先を取得し、現在の michi のソースをローカル依存として使います。Python 3.11 以上、Git、Shiki と GitHub への接続が必要です。keiyaku と sekisho の単体検査に加えて、両者と kensa・shazo を一緒に使う room-booking API を検査します。各パッケージで lock・型検査・単体テストを実行します。DB を使うブラウザ E2E は含みません。
+`python3 scripts/ecosystem.py` は一時ディレクトリに依存先を取得し、現在の michi のソースをローカル依存として使います。Python 3.11 以上、Git、Shiki と GitHub への接続が必要です。keiyaku・sekisho・observe_michi の単体検査に加えて、これらと kensa・shazo・observe を一緒に使う room-booking API を検査します。各パッケージで lock・型検査・単体テストを実行します。DB を使うブラウザ E2E は含みません。
 
 PR は固定リビジョンで検査します。毎週のジョブと `--latest` は各依存先の既定ブランチを使います。再現するにはログの git rev-parse HEAD の値をスクリプトの REVISIONS に設定して通常モードを実行します。
