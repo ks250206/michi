@@ -16,7 +16,7 @@ REVISIONS = {
     "tehai": "62e5581ca8ff4ea906b1b22e1a765ef6aa1ee8a0",
     "kura": "249e9f73a0b99465c7498f601e94ea3f27843c78",
     "shiki-ext": "139d903879975ee970a5f82ebf2e3b7859e6b712",
-    "shiki-examples": "9063c7623db3a61408ae3c2a247914677abe71cd",
+    "shiki-examples": "5e605791fbd83419f7ee46055113f4b8e7520fa0",
 }
 
 
