@@ -17,7 +17,7 @@ REVISIONS = {
     "hikyaku": "e2e2a7d35395329c06434f150a773ee18135c1dc",
     "kura": "249e9f73a0b99465c7498f601e94ea3f27843c78",
     "shiki-ext": "139d903879975ee970a5f82ebf2e3b7859e6b712",
-    "shiki-examples": "23bcb78767052c595fb0e6ecf916dbe9f839ca95",
+    "shiki-examples": "5d13193b6b39b6fe95342978a96d413dda8b9b0b",
 }
 
 
