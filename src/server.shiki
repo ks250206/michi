@@ -31,6 +31,7 @@ async fn buffered(app: Router, plan: Plan, item: web.StreamIncoming, limit: Int)
 pub async fn incoming(app: Router, item: web.StreamIncoming, limit: Int) -> Result[Unit, String] effects { Async, Network, Clock, Console, FileSystem } {
   let req = request(item)
   let plan = await prepare_head(app, req, Some(item.remote_addr))
+  let item = web.StreamIncoming { method: plan.ctx.req.method, ..item }
   match plan.action {
     Upgrade(handler) => {
       if item.is_websocket_upgrade() {

@@ -125,6 +125,7 @@ pub struct Context {
   pub remote_addr: Option[String],
   // The registered pattern, such as "/users/:id". None when no route matched.
   pub route: Option[String] = None,
+  pub overridden_from: Option[String] = None,
   pub locals: Locals = Locals { values: Map.new() },
 }
 

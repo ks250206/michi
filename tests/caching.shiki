@@ -58,6 +58,9 @@ impl michi.Handler for Counter {
   assert base.body != first.body
   (await cache.invalidate_all(req)).unwrap()
   assert (await app.fetch(ja)).body != hit.body && (await app.fetch(req)).body != base.body
+  let timed = michi.router().use_mw((await caching.memory(60000, 2)).unwrap()).use_mw(michi.server_timing("app").unwrap()).get("/", h)
+  let measured = await timed.fetch(req)
+  assert measured.header("server-timing").is_some() && (await timed.fetch(req)).body != measured.body
   let reversed = michi.router().use_mw((await caching.memory(60000, 2)).unwrap()).use_mw((await michi.request_id()).unwrap()).get("/", h)
   let a = await reversed.fetch(req)
   let b = await reversed.fetch(req)

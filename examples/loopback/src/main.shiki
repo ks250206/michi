@@ -31,6 +31,9 @@ impl v.Rule for Input {
 impl michi.SyncHandler for Input {
   fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
     assert michi.get_local(ctx.locals, peer_key())?.is_some()
+    if ctx.req.path == "/update" {
+      assert ctx.req.method == "PUT" && ctx.overridden_from == Some("POST")
+    }
     ctx.text(http.StatusOk, michi.get_local(ctx.locals, michi.string_key("message"))?.unwrap())
   }
 }
@@ -68,6 +71,8 @@ impl michi.StreamHandler for Feed {
 async fn client(addr: String) -> Result[Unit, String] effects { Async, Network } {
   let input = http.post("/input").with_json_body("{\"message\":\"ok\"}")?
   assert bytes.from_utf8(await web.request(addr, input)?.body)? == "ok"
+  let update = http.Request { path: "/update", ..input }.with_header("x-http-method-override", "PUT")
+  assert bytes.from_utf8(await web.request(addr, update)?.body)? == "ok"
   assert await web.request(addr, http.post("/input").with_json_body("{}")?)?.status == 400
   let oversized = await web.request(addr, http.post("/input").with_json_body("{\"message\":\"12345\"}")?)?
   assert oversized.status == 413 && oversized.header("x-recovered") == Some("true")
@@ -85,6 +90,7 @@ async fn client(addr: String) -> Result[Unit, String] effects { Async, Network }
   assert bytes.from_utf8(events.body)?.contains("data: hello")
   let file = await web.request(addr, http.get("/assets/hello.txt"))?
   assert file.status == 200 && bytes.from_utf8(file.body)? == "hello michi\n"
+  assert file.header("server-timing").unwrap().starts_with("app;dur=")
   assert file.header_values("x-content-type-options") == ["nosniff"]
   assert file.header("x-frame-options") == Some("DENY") && file.header("x-request-id").is_some()
   assert file.header("access-control-allow-origin") == Some("https://site.example")
@@ -107,10 +113,12 @@ async fn client(addr: String) -> Result[Unit, String] effects { Async, Network }
 
 async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, FileSystem } {
   let address = "127.0.0.1:18763"
-  let app = michi.router().recover_error(Errors {})
+  let app = michi.router().method_override().recover_error(Errors {})
+    .use_mw(michi.server_timing("app")?).use_mw(michi.pretty_json())
     .use_mw(await caching.memory(30000, 8)?)
     .use_mw(michi.secure_headers()).use_mw(await michi.request_id()?)
     .use_mw(michi.cors(http.cors_options("https://site.example")))
+    .on_sync_with("PUT", "/update", [CapturePeer {}, michi.check_input(v.JsonBody, Input {})], Input {})
     .on_sync_with("POST", "/input", [CapturePeer {}, michi.body_limit(16)?, michi.check_input(v.JsonBody, Input {})], Input {})
     .on_with("GET", "/peer", [CapturePeer {}], Peer {})
     .ws_with("/guarded", [michi.csrf("https://site.example")?], Echo {})
@@ -120,7 +128,7 @@ async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console
     .stream("GET", "/root/*path", assets.Files { root: "", .. })
     .stream("GET", "/bad/*path", assets.Files { root: "public", cache_seconds: -1, .. })
     .stream("GET", "/assets/*path", assets.Files { root: "/public/", cache_seconds: 60, .. })
-  let config = michi.ServeConfig { count: 19, body_limit: 24, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
+  let config = michi.ServeConfig { count: 20, body_limit: 24, limit: 2, max_connections: Some(4), max_h2_streams: Some(4), response_timeout_ms: Some(5000), .. }
   let server = await web.listen_stream(address, web.stream_options())?
   defer {
     let _ = await Http.close(server)

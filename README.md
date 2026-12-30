@@ -61,6 +61,8 @@ impl michi.Handler for Hello {
 - 未登録パスは 404、メソッドが合わない場合はソート済みの Allow ヘッダー付き 405 です。GET から HEAD を補い、HEAD の本文を除きます。未登録の OPTIONS には Allow 付き 204 を返します。
 - `group(prefix, sub)` と `nest` は子の `/` を prefix 自身に割り当てます。`use_mw` はそのルーター全体に適用されます。before は外から内、after は内から外へ進みます。途中で応答やエラーを返すと、その手前まで通過した層の after が実行されます。
 
+[HTTP ルーターの追加機能](docs/http-options.md) に、外部アプリの `mount`、グループ別の `scope`、末尾スラッシュ、Method Override、言語と表現の選択、Server-Timing、開発用 JSON 整形の設定例があります。
+
 [HTTP とアプリケーションの接続](docs/extensions.md) では、SQLite・乱数を使う型付き dispatch、認可条件の合成、グループ別の本文上限を説明しています。
 
 ### ルート単位のミドルウェア
@@ -110,7 +112,7 @@ app.check()?
 
 - 先にホストを確定し、その中だけでパス、メソッドを選びます。登録済みホストで 404 や 405 になっても親のルートには戻りません。自動 HEAD、OPTIONS、Allow も選択したホストの範囲内です。
 - 未登録のホストには親に直接登録したルートだけを使います。上の例では 404 です。`app.get("/", Landing {})` を追加すると未登録ホストの `/` だけに応答できます。ホスト登録がないアプリでは従来どおり Host は不要です。
-- 親の `use_mw`、`not_found`、`recover_error` は全体に適用します。`group` と同様、子からは各ルートとそのミドルウェアを引き継ぎます。子に `not_found` または `recover_error` を設定して `group`・`nest`・`host` に渡すと `check()` でエラーになります。子で先に `group` を組み、最後に `host` で登録します。ホストの入れ子や、正規化後に同一になるホストの重複は `check()` でエラーになります。
+- 親の `use_mw`、`not_found`、`recover_error` は全体に適用します。`group` と同様、子からは各ルートとそのミドルウェアを引き継ぎます。子に `not_found` または `recover_error` を設定して `group`・`nest`・`host` に渡すと `check()` でエラーになります。ホスト専用のエラー処理には `host("api.example", michi.router().scope("/", api))` を使います。ホストの入れ子や、正規化後に同一になるホストの重複は `check()` でエラーになります。
 - 登録名はポートなしの ASCII ホスト名（国際化ドメインは Punycode）または `[2001:db8::1]` のような角括弧付き IPv6 です。英字の大小と DNS 名末尾のドット1つは区別せず、IPv6 はアドレス値で比較します。ワイルドカードは使えません。リクエストのポートは十進数1〜5桁で 1〜65535 を許可し、ルート選択では無視します。
 - ホスト別ルーティングでは `Host` と `:authority` の両方がない場合、どちらかが重複・不正な場合は 400 です。両方ある場合は正規化した名前とポート（省略の有無を含む）が一致する必要があります。`Forwarded` と `X-Forwarded-Host` は参照しません。ホスト名はクライアントが指定できるため、管理用ルートには別途認証が必要です。
 - HTTP/2 の `:authority` を取得できるアダプターは [WASI の例](examples/wasi/src/main.shiki) のように `req.with_header(":authority", authority)` で渡します。Shiki の `std.web` は HTTP/2 の疑似ヘッダーを公開しないため、通常の `Host` だけを確認できます。`:authority` しかないリクエストはこの入口では 400 になります。

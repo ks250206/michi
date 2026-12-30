@@ -2,12 +2,70 @@ module router
 
 import std.http
 import std.web
-import context.{Context, Locals, Error, Internal, PayloadTooLarge, MethodNotAllowed, NotFound, default_error}
+import context.{Context, Locals, Error, BadRequest, Internal, PayloadTooLarge, MethodNotAllowed, NotFound, default_error}
 import trie
 import table
 
 pub trait Handler {
   async fn handle(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Clock, Network, Console }
+}
+
+pub trait HttpApp {
+  async fn fetch(self: Self, req: http.Request) -> Result[http.Response, Error] effects { Async, Clock, Network, Console }
+}
+
+struct Mounted {
+  target: dyn HttpApp + Send + Sync,
+  strip: Bool,
+}
+
+impl Handler for Mounted {
+  async fn handle(self: Self, ctx: Context) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
+    if !self.strip {
+      return await self.target.fetch(ctx.req)
+    }
+    // Count segments from the capture, but forward the untouched wire bytes.
+    let raw = http.path_only(ctx.req)
+    let parts = raw.split("/")
+    let mut path = "/"
+    if let Some(tail) = ctx.param_opt("michi_mount_tail") {
+      let start = parts.len() - tail.split("/").len()
+      path = "/" + parts.slice(start, parts.len()).unwrap_or([]).join("/")
+    }
+    if path.starts_with("//") {
+      return Err(BadRequest("invalid mounted path"))
+    }
+    let query = ctx.req.path.substring(raw.len(), ctx.req.path.len()).unwrap_or("")
+    await self.target.fetch(http.Request { path: path + query, ..ctx.req })
+  }
+}
+
+fn valid_prefix(prefix: String) -> Bool {
+  if prefix == "/" {
+    return true
+  }
+  if prefix.ends_with("/") || prefix.contains("//") || prefix.contains("?") || prefix.contains("#") || prefix.contains("%") || trie.decode(prefix).is_err() {
+    return false
+  }
+  for part in prefix.split("/") {
+    if part.starts_with(":") || part.starts_with("*") || part == "." || part == ".." {
+      return false
+    }
+  }
+  true
+}
+
+const MOUNT_TAIL: String = "/*michi_mount_tail"
+
+fn descendant(prefix: String) -> String { trie.mount(prefix, MOUNT_TAIL) }
+
+// Report a mount by its prefix, not by the internal wildcard.
+fn registered(path: String) -> String {
+  if !path.ends_with(MOUNT_TAIL) {
+    return path
+  }
+  let prefix = path.substring(0, path.len() - MOUNT_TAIL.len()).unwrap_or("")
+  if prefix.is_empty() { "/" } else { prefix }
 }
 
 pub trait SyncHandler {
@@ -93,11 +151,22 @@ struct Route {
   method: String,
   path: String,
   action: Action,
+  errors: Option[dyn ErrorHandler + Send + Sync],
   group_layers: Array[dyn Middleware + Send + Sync],
   layers: Array[dyn Middleware + Send + Sync],
 }
 
+// Only consult this second tree for path misses and method errors. Keeping
+// fallback routes separate preserves method selection and the Allow header.
+struct Fallback {
+  missing: Option[Action],
+  errors: Option[dyn ErrorHandler + Send + Sync],
+  layers: Array[dyn Middleware + Send + Sync],
+}
+
 pub struct Router {
+  overrides: Bool,
+  fallbacks: table.Table[Fallback],
   routes: table.Table[Route],
   layers: Array[dyn Middleware + Send + Sync],
   missing: Action,
@@ -105,7 +174,7 @@ pub struct Router {
 }
 
 pub fn router() -> Router {
-  Router { routes: table.routes[Route](), layers: [], missing: Failure(NotFound("Not Found")), errors: None }
+  Router { overrides: false, fallbacks: table.routes[Fallback](), routes: table.routes[Route](), layers: [], missing: Failure(NotFound("Not Found")), errors: None }
 }
 
 fn register(app: Router, method: String, path: String, action: Action) -> Router {
@@ -113,24 +182,32 @@ fn register(app: Router, method: String, path: String, action: Action) -> Router
 }
 
 fn register_with(app: Router, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], action: Action) -> Router {
-  let route = Route { method, path, action, group_layers: [], layers }
+  let route = Route { method, path, action, errors: None, group_layers: [], layers }
   Router { routes: app.routes.on(method, path, route), ..app }
 }
 
 fn unsupported_child(sub: Router) -> Bool {
-  if sub.errors.is_some() {
+  if sub.overrides || sub.errors.is_some() {
     return true
   }
   match sub.missing { Failure(_) => false, _ => true }
 }
 
 fn reject_child(app: Router) -> Router {
-  let routes = app.routes.reject("not_found and recover_error must be registered on the root router")
+  let routes = app.routes.reject("use scope for child error handlers and register method_override on the root router")
   Router { routes, ..app }
 }
 
 impl Router {
   pub fn check(self: Self) -> Result[Unit, String] { self.routes.check() }
+  pub fn method_override(self: Self) -> Self { Router { overrides: true, ..self } }
+  pub fn mount(self: Self, prefix: String, strip: Bool, target: dyn HttpApp + Send + Sync) -> Self {
+    if !valid_prefix(prefix) {
+      return Router { routes: self.routes.reject("invalid mount prefix"), ..self }
+    }
+    let handler = Mounted { target, strip }
+    self.any(prefix, handler).any(descendant(prefix), handler)
+  }
   pub fn use_mw(self: Self, layer: dyn Middleware + Send + Sync) -> Self {
     Router { layers: self.layers.push(layer), ..self }
   }
@@ -144,27 +221,51 @@ impl Router {
     if unsupported_child(sub) {
       return reject_child(self)
     }
-    // Bind the same middleware stack as group(), preserving the exact paths.
-    let mut routes = sub.routes
-    if !sub.layers.is_empty() {
-      routes = router().group("", sub).routes
-    }
-    Router { routes: self.routes.host(name, routes), ..self }
+    let site = if sub.layers.is_empty() || sub.routes.has_hosts() { sub } else { router().group("", sub) }
+    Router { routes: self.routes.host(name, site.routes), fallbacks: self.fallbacks.host(name, site.fallbacks), ..self }
   }
   pub fn group(self: Self, prefix: String, sub: Router) -> Self {
     if unsupported_child(sub) {
       return reject_child(self)
     }
+    self.combine(prefix, sub, false)
+  }
+  pub fn scope(self: Self, prefix: String, sub: Router) -> Self {
+    if sub.overrides {
+      return reject_child(self)
+    }
+    if !valid_prefix(prefix) {
+      return Router { routes: self.routes.reject("invalid scope prefix"), ..self }
+    }
+    self.combine(prefix, sub, true)
+  }
+  fn combine(self: Self, prefix: String, sub: Router, scoped: Bool) -> Self {
     if sub.routes.has_hosts() || sub.routes.problem.is_some() {
       return Router { routes: self.routes.group(prefix, sub.routes), ..self }
     }
     let mut routes = self.routes
     for entry in sub.routes.entries {
       let route = entry.target
-      let target = Route { path: trie.mount(prefix, entry.path), group_layers: sub.layers.concat(route.group_layers), ..route }
-      routes = routes.on(entry.method, trie.mount(prefix, entry.path), target)
+      let errors = if route.errors.is_some() { route.errors } else { sub.errors }
+      let path = trie.mount(prefix, entry.path)
+      let target = Route { path, errors, group_layers: sub.layers.concat(route.group_layers), ..route }
+      routes = routes.on(entry.method, path, target)
     }
-    Router { routes, ..self }
+    let mut fallbacks = self.fallbacks
+    let missing = match sub.missing { Failure(_) => None, _ => Some(sub.missing) }
+    if scoped {
+      let target = Fallback { missing, errors: sub.errors, layers: sub.layers }
+      fallbacks = fallbacks.on("*", prefix, target).on("*", descendant(prefix), target)
+    }
+    for entry in sub.fallbacks.entries {
+      let child = entry.target
+      let errors = if child.errors.is_some() { child.errors } else { sub.errors }
+      let handler = if child.missing.is_some() { child.missing } else { missing }
+      let target = Fallback { missing: handler, errors, layers: sub.layers.concat(child.layers) }
+      fallbacks = fallbacks.on("*", trie.mount(prefix, entry.path), target)
+    }
+    if let Some(reason) = fallbacks.problem { routes = routes.reject(reason) }
+    Router { routes, fallbacks, ..self }
   }
   pub fn nest(self: Self, prefix: String, sub: Router) -> Self { self.group(prefix, sub) }
   pub fn on_with(self: Self, method: String, path: String, layers: Array[dyn Middleware + Send + Sync], handler: dyn Handler + Send + Sync) -> Self {
@@ -244,24 +345,59 @@ pub struct Plan {
   pub layers: Array[dyn Middleware + Send + Sync],
   pub entered: Int,
   pub start: Int,
+  pub errors: Option[dyn ErrorHandler + Send + Sync] = None,
 }
 
-fn select_route(app: Router, req: http.Request, peer: Option[String]) -> Plan {
-  let (selected, ctx) = app.routes.select_with_context(req, peer)
-  let base = Plan { ctx: ctx, action: app.missing, layers: app.layers, entered: 0, start: 0 }
-  if app.routes.problem.is_some() {
-    return Plan { layers: [], action: Failure(Internal("invalid router")), ..base }
+fn effective(app: Router, req: http.Request) -> Result[http.Request, Error] {
+  if !app.overrides || req.method != "POST" {
+    return Ok(req)
   }
+  let values = req.header_values("x-http-method-override")
+  if values.is_empty() {
+    return Ok(req)
+  }
+  let method = values[0].trim()
+  if values.len() != 1 || !["PUT", "PATCH", "DELETE"].contains(method) {
+    return Err(BadRequest("invalid method override"))
+  }
+  Ok(http.Request { method, ..req })
+}
+
+fn fallback(app: Router, base: Plan, missing: Bool) -> Plan {
+  if app.fallbacks.entries.is_empty() && !app.fallbacks.has_hosts() {
+    return base
+  }
+  let table.Found(target, _) = app.fallbacks.select(base.ctx.req, base.ctx.remote_addr) else {
+    return base
+  }
+  let action = if missing { target.missing.unwrap_or(base.action) } else { base.action }
+  Plan { action, layers: base.layers.concat(target.layers), errors: target.errors, ..base }
+}
+
+fn select_route(app: Router, original: http.Request, peer: Option[String]) -> Plan {
+  let ctx = Context { req: original, params: [], remote_addr: peer, .. }
+  let initial = Plan { ctx, action: app.missing, layers: app.layers, entered: 0, start: 0, .. }
+  if app.routes.problem.is_some() {
+    return Plan { layers: [], action: Failure(Internal("invalid router")), ..initial }
+  }
+  let req = match effective(app, original) {
+    Ok(value) => value,
+    Err(err) => return Plan { action: Failure(err), ..initial },
+  }
+  let (selected, found) = app.routes.select_with_context(req, peer)
+  let from = if req.method == original.method { None } else { Some(original.method) }
+  let base = Plan { ctx: Context { overridden_from: from, route: found.route.map(registered), ..found }, ..initial }
   match selected {
-    table.Missing => base,
-    table.Found(route, _) => Plan { action: route.action, layers: app.layers.concat(route.group_layers).concat(route.layers), ..base },
+    table.Missing => fallback(app, base, true),
+    table.Found(route, _) => Plan { action: route.action, errors: route.errors, layers: app.layers.concat(route.group_layers).concat(route.layers), ..base },
     table.Automatic(res, Some(route)) => {
       // A plain OPTIONS describes the path, not a request for the GET handler.
       let groups = app.layers.concat(route.group_layers)
       let layers = if req.header("access-control-request-method").is_some() { groups.concat(route.layers) } else { groups }
-      Plan { action: Reply(res), layers, ..base }
+      Plan { action: Reply(res), layers, errors: route.errors, ..base }
     },
-    table.Automatic(res, None) => Plan { action: Reply(res), ..base },
+    table.Automatic(res, None) => fallback(app, Plan { action: Reply(res), ..base }, false),
+    table.Rejected(MethodNotAllowed(allow)) => fallback(app, Plan { action: Failure(MethodNotAllowed(allow)), ..base }, false),
     table.Rejected(error) => Plan { action: Failure(error), ..base },
   }
 }
@@ -340,7 +476,7 @@ pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, 
     Some(Err(err)) => Failure(err),
     None => initial.action,
   }
-  Plan { ctx: step.ctx, action, layers: step.output.layers, entered: step.output.entered, start: step.output.start }
+  Plan { ctx: step.ctx, action, layers: step.output.layers, entered: step.output.entered, start: step.output.start, ..initial }
 }
 
 fn shortest(layers: Array[dyn Middleware + Send + Sync]) -> Option[Deadline] {
@@ -436,7 +572,7 @@ pub struct StreamOutput {
 pub fn direct_output() -> StreamOutput { StreamOutput { .. } }
 
 pub fn output(app: Router, plan: Plan, limit: Int) -> StreamOutput {
-  StreamOutput { body_limit: bounded(plan.layers, limit), layers: plan.layers, entered: plan.entered, start: plan.start, errors: app.errors }
+  StreamOutput { body_limit: bounded(plan.layers, limit), layers: plan.layers, entered: plan.entered, start: plan.start, errors: if plan.errors.is_some() { plan.errors } else { app.errors } }
 }
 
 impl StreamOutput {
@@ -519,6 +655,9 @@ impl Router {
     lines.join("\n")
   }
   pub fn explain(self: Self, req: http.Request) -> String {
+    let Ok(req) = effective(self, req) else {
+      return "400 invalid method override"
+    }
     match self.routes.select(req, None) {
       table.Found(route, _) => {
         let prefix = if req.method == "HEAD" && route.method == "GET" { "HEAD via " } else { "" }

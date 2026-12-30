@@ -1,0 +1,135 @@
+module negotiation
+
+import std.http
+import std.i18n
+import std.regex
+import context.{Error, HttpError, Internal}
+
+fn quality(raw: String) -> Int {
+  if !regex.is_match("^(0(\\.[0-9]{0,3})?|1(\\.0{0,3})?)$", raw).unwrap_or(false) {
+    return 0
+  }
+  if raw.starts_with("1") {
+    return 1000
+  }
+  let parts = raw.split(".")
+  if parts.len() == 1 {
+    return 0
+  }
+  let frac = parts[1]
+  frac.to_int().unwrap_or(0) * (if frac.len() == 1 { 100 } else if frac.len() == 2 { 10 } else { 1 })
+}
+
+fn weight(fields: Array[String]) -> Int {
+  if fields.len() == 1 {
+    return 1000
+  }
+  if fields.len() != 2 {
+    return 0
+  }
+  let pair = fields[1].trim().split("=")
+  if pair.len() == 2 && pair[0].trim() == "q" { quality(pair[1].trim()) } else { 0 }
+}
+
+pub fn accepts_gzip(req: http.Request) -> Bool {
+  let mut gzip = -1
+  let mut wildcard = 0
+  let mut identity = 0
+  for token in req.header_values("accept-encoding").join(",").to_lower().split(",") {
+    let fields = token.split(";")
+    let q = weight(fields)
+    match fields[0].trim() {
+      "gzip" => { gzip = q },
+      "*" => { wildcard = q },
+      "identity" => { identity = q },
+      _ => (),
+    }
+  }
+  let weight = if gzip < 0 { wildcard } else { gzip }
+  weight > 0 && weight >= identity
+}
+
+pub fn vary(res: http.Response, name: String) -> http.Response {
+  if !regex.is_match("^[A-Za-z0-9_-]+$", name).unwrap_or(false) {
+    return res
+  }
+  for token in res.header_values("vary").join(",").to_lower().split(",") {
+    if ["*", name.to_lower()].contains(token.trim()) {
+      return res
+    }
+  }
+  res.with_header("vary", name)
+}
+
+fn specificity(range: String, candidate: String, language: Bool) -> Int {
+  if language {
+    if range == "*" {
+      return 0
+    }
+    if !range.is_empty() && (candidate == range || candidate.starts_with(range + "-")) {
+      return range.len()
+    }
+  } else {
+    if range == "*/*" {
+      return 0
+    }
+    if range == candidate.split("/")[0] + "/*" {
+      return 1
+    }
+    if range == candidate {
+      return 2
+    }
+  }
+  -1
+}
+
+fn select(values: Array[String], candidates: Array[String], language: Bool) -> Result[String, Error] {
+  if !candidates.is_empty() && values.is_empty() {
+    return Ok(candidates[0])
+  }
+  let mut ranges: Array[(String, Int)] = []
+  for token in values.join(",").to_lower().split(",") {
+    let fields = token.split(";")
+    ranges = ranges.push((fields[0].trim(), weight(fields)))
+  }
+  // A more specific exclusion wins over a wildcard. For equal quality
+  // preserve the application's candidate order, independent of header order.
+  let mut best = 0
+  let mut selected = ""
+  for candidate in candidates {
+    let lower = candidate.to_lower()
+    let mut rank = -1
+    let mut score = 0
+    for (range, q) in ranges {
+      let level = specificity(range, lower, language)
+      if level > rank {
+        rank = level
+        score = q
+      }
+    }
+    if score > best {
+      best = score
+      selected = candidate
+    }
+  }
+  if best == 0 {
+    return Err(HttpError(406, "Not Acceptable"))
+  }
+  Ok(selected)
+}
+
+pub fn media(req: http.Request, candidates: Array[String]) -> Result[String, Error] {
+  select(req.header_values("accept"), candidates, false)
+}
+
+pub fn language(req: http.Request, candidates: Array[String]) -> Result[String, Error] {
+  select(req.header_values("accept-language"), candidates, true)
+}
+
+pub fn locale(req: http.Request, candidates: Array[String]) -> Result[i18n.Locale, Error] {
+  let tag = language(req, candidates)?
+  match i18n.locale(tag) {
+    Ok(value) => Ok(value),
+    Err(_) => Err(Internal("unsupported locale")),
+  }
+}
