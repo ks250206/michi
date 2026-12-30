@@ -25,7 +25,11 @@ SHIKI_FRONTEND=stage0 sh examples/dispatch/run.sh
 
 第3引数は信頼できる接続元がある場合だけ `Some(peer)` を指定します。追加効果は呼出側の型とホストのポリシーの両方で許可してください。[負例](../scripts/fixtures/wrong-effect/src/main.shiki) は Random の宣言を省くため型検査に失敗します。
 
-この入口の検証対象はホストインタプリタ上のバッファ済み HTTP です。WS・ストリームは従来の Router、最小の効果で動かす場合は table.fetch を使います。通常 Router の4環境比較と、追加効果を使う新しい入口の試験は別です。
+この入口の CI 検証対象はホストインタプリタ上のバッファ済み HTTP です。WS・ストリームは従来の Router、最小の効果で動かす場合は table.fetch を使います。通常 Router の4環境比較と、追加効果を使う新しい入口の試験は別です。
+
+### Linux で SQLite を Native AOT から使う場合
+
+Shiki v0.14.1 の Linux x86_64 配布版では、SQLite を使うバイナリが `Db.query` で異常終了する環境があります。Debian 13（GNU ld 2.44）では michi に依存しない小さなプログラムでも再現しました。[Shiki #1064](https://github.com/ks250206/shiki-lang/issues/1064#issuecomment-8206220049) にあるように、CC 経由で `-Wl,--no-relax` を指定して再ビルドすると、このサンプルは SQLite と乱数の両方で成功しました。上記のインタプリタ実行にはこの指定は不要です。
 
 ## 拡張の取り決め
 
