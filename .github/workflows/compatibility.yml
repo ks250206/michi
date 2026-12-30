@@ -3,12 +3,15 @@ on:
   pull_request:
   push:
     branches: [main, feat/michi-router]
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
 
 jobs:
   compatibility:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -21,7 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Install pinned Shiki
+      - &install-shiki
+        name: Install pinned Shiki
         run: |
           name=shiki-0.14.1-x86_64-unknown-linux-gnu
           curl -sSfL --retry 3 -o "$RUNNER_TEMP/$name.zip" \
@@ -49,3 +53,21 @@ jobs:
           version: "v4.4.0"
       - name: Compare Interpreter, Native AOT, Wasmtime and Spin
         run: python3 scripts/parity.py
+
+  ecosystem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - *install-shiki
+      - name: Check pinned downstream packages
+        if: github.event_name != 'schedule'
+        run: python3 scripts/ecosystem.py
+      - name: Check latest downstream packages
+        if: github.event_name == 'schedule'
+        run: python3 scripts/ecosystem.py --latest

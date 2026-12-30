@@ -61,6 +61,8 @@ impl michi.Handler for Hello {
 - 未登録パスは 404、メソッドが合わない場合はソート済みの Allow ヘッダー付き 405 です。GET から HEAD を補い、HEAD の本文を除きます。未登録の OPTIONS には Allow 付き 204 を返します。
 - `group(prefix, sub)` と `nest` は子の `/` を prefix 自身に割り当てます。`use_mw` はそのルーター全体に適用されます。before は外から内、after は内から外へ進みます。途中で応答やエラーを返すと、その手前まで通過した層の after が実行されます。
 
+[HTTP とアプリケーションの接続](docs/extensions.md) では、SQLite・乱数を使う型付き dispatch、認可条件の合成、グループ別の本文上限を説明しています。
+
 ### ルート単位のミドルウェア
 
 `michi.router()` の `on_with(method, path, layers, handler)` は、指定したメソッドとパスだけに配列の順でミドルウェアを適用します。例えば次の構成では一覧は公開し、作成時だけ認証と入力検証を行います。
@@ -220,6 +222,8 @@ fn routes() -> michi.Router {
   typed.post_json[Input, Create](michi.router(), "/users", Create {})
 }
 ```
+
+[直接登録の例](examples/typed/src/main.shiki) では、`check_input` でパスの ID を検証し、Locals の値と JSON 本文を組み合わせます。不正な整数には 400、正でない整数には 422 を返します。
 
 従来の `await michi.with_json[Input](ctx, create)` を呼ぶラッパーは省けます。処理を `handle_json` に移し、DTO と実装型を順に指定します。`put_json` と `patch_json` も同じ形です。DTO は `Codec + Send + Sync`、実装は `JsonHandler[Input] + Send + Sync` が必要です。デコード失敗はハンドラを呼ぶ前に 400 とし、入力制約とエラー処理は通常のルートと共有します。
 

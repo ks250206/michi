@@ -1,4 +1,5 @@
 import michi
+import michi.validation as v
 import michi_json as typed
 import std.http
 import std.bytes
@@ -7,13 +8,26 @@ import std.bytes
 pub struct Name { pub name: String }
 pub struct Flag { pub enabled: Bool }
 
+// Validate the path first. Only the typed route decodes the body.
+struct UserId {}
+impl v.Rule for UserId {
+  fn check(self: Self, fields: v.Fields, locals: michi.Locals) -> Result[michi.Locals, michi.Error] {
+    let id = fields.text("id")?.to_int().ok_or(fields.invalid("id"))?
+    if id < 1 {
+      return Err(fields.violation("id"))
+    }
+    michi.set_local(locals, michi.int_key("user.id"), id)
+  }
+}
+
 struct Save {}
 impl typed.JsonHandler[Name] for Save {
   async fn handle_json(self: Self, ctx: michi.Context, value: Name) -> Result[http.Response, michi.Error] effects { Async } {
     if value.name.trim().is_empty() {
       return Err(michi.InvalidInput(422, "json", "name"))
     }
-    ctx.text(http.StatusOk, ctx.param("id")? + ":" + value.name)
+    let id = michi.get_local(ctx.locals, michi.int_key("user.id"))?.unwrap()
+    ctx.text(http.StatusOk, id.to_string() + ":" + value.name)
   }
 }
 
@@ -25,12 +39,16 @@ impl typed.JsonHandler[Flag] for Toggle {
 }
 
 async fn main() effects { Async, Clock, Network, Console } {
-  let app = michi.router()
+  let app = michi.router().use_mw(michi.check_input(v.Path, UserId {}))
   let app = typed.post_json[Name, Save](app, "/users/:id", Save {})
   let app = typed.put_json[Name, Save](app, "/users/:id", Save {})
   let app = typed.patch_json[Flag, Toggle](app, "/users/:id", Toggle {})
   assert app.check().is_ok()
   for method in ["POST", "PUT"] {
+    for (path, status) in [("/users/abc", 400), ("/users/0", 422)] {
+      let invalid = http.request(method, path).with_json_body("{\"name\":\"Ada\"}").unwrap()
+      assert (await app.fetch(invalid)).status == status
+    }
     let req = http.request(method, "/users/42")
     assert (await app.fetch(req)).status == 400
     assert (await app.fetch(req.with_json_body("{\"name\":\"Ada\",\"extra\":true}").unwrap())).status == 400

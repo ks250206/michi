@@ -1,0 +1,44 @@
+import michi
+import std.http
+
+struct Accept {}
+impl michi.SyncHandler for Accept {
+  fn respond(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    Ok(http.empty(201))
+  }
+}
+
+struct Guard {}
+impl michi.Middleware for Guard {
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    if ctx.header("deny").is_some() {
+      return Err(michi.Forbidden("denied"))
+    }
+    Ok(None)
+  }
+}
+
+struct Consumer {}
+impl michi.Middleware for Consumer {
+  fn needs_body(self: Self) -> Bool { true }
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    assert ctx.req.body.len() <= 3
+    Ok(None)
+  }
+}
+
+@test async fn body_limits() effects { Async, Clock, Network, Console } {
+  assert michi.body_limit(0).is_err() && michi.body_limit(-1).is_err()
+  let sub = michi.router().use_mw(michi.body_limit(5).unwrap())
+    .on_sync_with("POST", "/small", [Guard {}, Consumer {}, michi.body_limit(3).unwrap()], Accept {})
+    .on_sync_with("POST", "/large", [michi.body_limit(20).unwrap()], Accept {})
+  let app = michi.router().use_mw(michi.body_limit(6).unwrap()).group("/api", sub).post_sync("/", Accept {})
+  let req = http.post("/api/small").with_text_body("道").unwrap()
+  assert (await app.fetch(req)).status == 201
+  let over = http.post("/api/small").with_text_body("道!").unwrap()
+  assert (await app.fetch(over)).status == 413
+  assert (await app.fetch(over.with_header("deny", "1"))).status == 403
+  for (path, body, status) in [("/api/large", "12345", 201), ("/api/large", "123456", 413), ("/", "123456", 201), ("/", "1234567", 413), ("/missing", "1234567", 404)] {
+    assert (await app.fetch(http.post(path).with_text_body(body).unwrap())).status == status
+  }
+}

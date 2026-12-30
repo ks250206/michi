@@ -2,7 +2,7 @@ module router
 
 import std.http
 import std.web
-import context.{Context, Locals, Error, Internal, MethodNotAllowed, NotFound, default_error}
+import context.{Context, Locals, Error, Internal, PayloadTooLarge, MethodNotAllowed, NotFound, default_error}
 import trie
 import table
 
@@ -44,7 +44,22 @@ impl Middleware for Deadline {
   fn deadline(self: Self) -> Option[Deadline] { Some(self) }
 }
 
+pub struct BodyLimit { bytes: Int }
+
+pub fn body_limit(bytes: Int) -> Result[BodyLimit, String] {
+  if bytes < 1 {
+    return Err("non-positive body limit")
+  }
+  Ok(BodyLimit { bytes })
+}
+
+impl Middleware for BodyLimit {
+  fn label(self: Self) -> String { "BodyLimit" }
+  fn request_limit(self: Self) -> Option[Int] { Some(self.bytes) }
+}
+
 pub trait Middleware {
+  fn request_limit(self: Self) -> Option[Int] { None }
   fn label(self: Self) -> String { "custom" }
   fn deadline(self: Self) -> Option[Deadline] { None }
   fn needs_response_body(self: Self) -> Bool { false }
@@ -259,62 +274,142 @@ pub async fn prepare_head(app: Router, req: http.Request, peer: Option[String]) 
   await resume(select_route(app, req, peer), false)
 }
 
-pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, Network, Console } {
-  let mut plan = initial
-  if plan.layers.is_empty() {
-    return plan
-  }
-  if plan.entered == 0 {
-    // A non-buffered action cannot supply a body. Remove both halves of
-    // each body-only layer, leaving the remaining order intact.
-    let buffered = match plan.action { Call(_) => true, SyncCall(_) => true, _ => false }
-    if !buffered {
-      let mut active: Array[dyn Middleware + Send + Sync] = []
-      for layer in plan.layers {
-        if !layer.needs_body() { active = active.push(layer) }
-      }
-      plan.layers = active
-    }
-    plan.start = (await Clock.monotonic_nanos()).unwrap_or(0)
-  }
-  while plan.entered < plan.layers.len() {
-    let layer = plan.layers[plan.entered]
-    if !ready && layer.needs_body() {
-      return plan
-    }
-    match await layer.prepare_locals(plan.ctx) {
-      Ok(locals) => { plan.ctx = Context { locals, ..plan.ctx } },
-      Err(error) => {
-        return Plan { action: Failure(error), ..plan }
-      },
-    }
-    match await layer.before(plan.ctx) {
-      Ok(None) => { plan.entered += 1 },
-      Ok(Some(reply)) => {
-        return Plan { action: Reply(reply), ..plan }
-      },
-      Err(error) => {
-        return Plan { action: Failure(error), ..plan }
-      },
-    }
-  }
-  plan
+// Both named dispatch and dynamic handlers enter the same middleware stack.
+// A short circuit records only layers whose before hook completed normally.
+struct Entry {
+  ctx: Context,
+  output: StreamOutput,
+  stop: Option[Result[http.Response, Error]],
 }
 
-async fn execute(plan: Plan, handler: dyn Handler + Send + Sync) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
+fn bounded(layers: Array[dyn Middleware + Send + Sync], ceiling: Int) -> Int {
+  let mut limit = ceiling
+  for layer in layers {
+    if let Some(n) = layer.request_limit() {
+      if n < limit { limit = n }
+    }
+  }
+  limit
+}
+
+async fn enter(ctx: Context, initial: StreamOutput, buffered: Bool, ready: Bool) -> Entry effects { Async, Clock, Network, Console } {
+  let mut out = initial
+  let mut current = ctx
+  if out.entered == 0 && !out.layers.is_empty() {
+    if !buffered {
+      let mut active: Array[dyn Middleware + Send + Sync] = []
+      for layer in out.layers {
+        if !layer.needs_body() { active = active.push(layer) }
+      }
+      out.layers = active
+    }
+    out.start = (await Clock.monotonic_nanos()).unwrap_or(0)
+  }
+  // Enforce the strictest limit after header-only guards, but before any
+  // consumer can see the body. A stream server also enforces it while reading.
+  let size = ctx.req.body.len()
+  let oversized = buffered && ready && size > 0 && size > bounded(out.layers, size)
+  while out.entered < out.layers.len() {
+    let layer = out.layers[out.entered]
+    if layer.needs_body() && (!ready || oversized) { break }
+    match await layer.prepare_locals(current) {
+      Ok(locals) => { current = Context { locals, ..current } },
+      Err(error) => return Entry { ctx: current, output: out, stop: Some(Err(error)) },
+    }
+    match await layer.before(current) {
+      Ok(None) => { out.entered += 1 },
+      Ok(Some(reply)) => return Entry { ctx: current, output: out, stop: Some(Ok(reply)) },
+      Err(error) => return Entry { ctx: current, output: out, stop: Some(Err(error)) },
+    }
+  }
+  if oversized {
+    return Entry { ctx: current, output: out, stop: Some(Err(PayloadTooLarge("Payload Too Large"))) }
+  }
+  Entry { ctx: current, output: out, stop: None }
+}
+
+pub async fn resume(initial: Plan, ready: Bool) -> Plan effects { Async, Clock, Network, Console } {
+  if initial.layers.is_empty() {
+    return initial
+  }
+  let buffered = match initial.action { Call(_) => true, SyncCall(_) => true, _ => false }
+  let out = StreamOutput { layers: initial.layers, entered: initial.entered, start: initial.start, .. }
+  let step = await enter(initial.ctx, out, buffered, ready)
+  let action = match step.stop {
+    Some(Ok(res)) => Reply(res),
+    Some(Err(err)) => Failure(err),
+    None => initial.action,
+  }
+  Plan { ctx: step.ctx, action, layers: step.output.layers, entered: step.output.entered, start: step.output.start }
+}
+
+fn shortest(layers: Array[dyn Middleware + Send + Sync]) -> Option[Deadline] {
   let mut limit: Option[Deadline] = None
-  for layer in plan.layers {
+  for layer in layers {
     if let Some(d) = layer.deadline() {
       if limit.is_none() || d.ms < limit.unwrap().ms { limit = Some(d) }
     }
   }
-  let Some(d) = limit else {
+  limit
+}
+
+async fn execute(plan: Plan, handler: dyn Handler + Send + Sync) -> Result[http.Response, Error] effects { Async, Clock, Network, Console } {
+  let Some(d) = shortest(plan.layers) else {
     return await handler.handle(plan.ctx)
   }
   match await Task.timeout(d.ms, handler.handle(plan.ctx)) {
     Ok(result) => result,
     Err(_) => Ok(d.response),
   }
+}
+
+// A named callback keeps application effects out of the Handler trait.
+pub struct App[T] {
+  routes: table.Table[T],
+  layers: Array[dyn Middleware + Send + Sync],
+  errors: Option[dyn ErrorHandler + Send + Sync],
+}
+
+pub fn app[T](routes: table.Table[T]) -> App[T] {
+  App { routes, layers: [], errors: None }
+}
+
+impl[T] App[T] {
+  pub fn check(self: Self) -> Result[Unit, String] { self.routes.check() }
+  pub fn use_mw(self: Self, layer: dyn Middleware + Send + Sync) -> Self {
+    App { layers: self.layers.push(layer), ..self }
+  }
+  pub fn recover_error(self: Self, handler: dyn ErrorHandler + Send + Sync) -> Self {
+    App { errors: Some(handler), ..self }
+  }
+}
+
+pub async fn dispatch[T](app: App[T], req: http.Request, peer: Option[String], handle: async fn(T, Context) -> Result[http.Response, Error] effects { Async | e }) -> http.Response effects { Async, Clock, Network, Console | e } {
+  if app.routes.problem.is_some() {
+    let invalid = StreamOutput { errors: app.errors, .. }
+    return await invalid.render(Context { req, params: [], remote_addr: peer, .. }, Err(Internal("invalid router")), false)
+  }
+  let (selected, base) = app.routes.select_with_context(req, peer)
+  let buffered = match selected { table.Found(_, _) => true, _ => false }
+  let step = await enter(base, StreamOutput { layers: app.layers, errors: app.errors, .. }, buffered, true)
+  let out = step.output
+  let ctx = step.ctx
+  if let Some(result) = step.stop {
+    return await out.render(ctx, result, false)
+  }
+  let outcome = match selected {
+    table.Missing => Err(NotFound("Not Found")),
+    table.Automatic(reply, _) => Ok(reply),
+    table.Rejected(err) => Err(err),
+    table.Found(target, _) => match shortest(out.layers) {
+      None => await handle(target, ctx),
+      Some(d) => match await Task.timeout(d.ms, handle(target, ctx)) {
+        Ok(result) => result,
+        Err(_) => Ok(d.response),
+      },
+    },
+  }
+  await out.render(ctx, outcome, false)
 }
 
 pub async fn finish(app: Router, plan: Plan) -> http.Response effects { Async, Clock, Network, Console } {
@@ -341,7 +436,7 @@ pub struct StreamOutput {
 pub fn direct_output() -> StreamOutput { StreamOutput { .. } }
 
 pub fn output(app: Router, plan: Plan, limit: Int) -> StreamOutput {
-  StreamOutput { body_limit: limit, layers: plan.layers, entered: plan.entered, start: plan.start, errors: app.errors }
+  StreamOutput { body_limit: bounded(plan.layers, limit), layers: plan.layers, entered: plan.entered, start: plan.start, errors: app.errors }
 }
 
 impl StreamOutput {
