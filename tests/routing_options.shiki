@@ -67,6 +67,25 @@ impl michi.SyncHandler for Probe {
   assert michi.router().mount("/:invalid", true, External {}).check().is_err()
 }
 
+struct RouteHeader {}
+impl michi.Middleware for RouteHeader {
+  async fn after(self: Self, ctx: michi.Context, res: http.Response, _ns: Int) -> http.Response effects { Async } {
+    res.with_header("x-route", ctx.route.unwrap_or("-"))
+  }
+}
+
+@test async fn mount_and_scope_report_registered_paths() effects { Async, Clock, Network, Console } {
+  let scoped = michi.router().get_sync("/users/:id", Probe {}).mount("/files", false, External {})
+  let app = michi.router().use_mw(RouteHeader {}).mount("/legacy", true, External {}).scope("/api", scoped)
+  for (path, want) in [("/legacy", "/legacy"), ("/legacy/", "/legacy"), ("/legacy/a/1", "/legacy"), ("/api/files/a", "/api/files"), ("/api/users/1", "/api/users/:id"), ("/api/none", "-")] {
+    assert (await app.fetch(http.get(path))).header("x-route") == Some(want)
+  }
+  let root = michi.router().use_mw(RouteHeader {}).mount("/", true, External {})
+  for path in ["/", "/a/1"] {
+    assert (await root.fetch(http.get(path))).header("x-route") == Some("/")
+  }
+}
+
 @test async fn slash_policy() effects { Async, Clock, Network, Console } {
   let strict = michi.router().get_sync("/docs", Probe {})
   assert (await strict.fetch(http.get("/docs/"))).status == 404

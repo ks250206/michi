@@ -190,7 +190,7 @@ impl michi.Handler for Peer {
 
 ## 入力とエラー
 
-`Context` は `req`、`params`、`remote_addr` と、`param_int`、`query_param`、`header`、`cookie`、`bearer_token`、`text_body`、`form` を提供します。応答には `ctx.text`、`ctx.html`、`ctx.redirect`、`ctx.empty`、`michi.json` を使えます。
+`Context` は `req`、`params`、`remote_addr`、一致したルートの登録パターン `route`（例: `Some("/users/:id")`。一致しなければ `None`）と、`param_int`、`query_param`、`header`、`cookie`、`bearer_token`、`text_body`、`form` を提供します。応答には `ctx.text`、`ctx.html`、`ctx.redirect`、`ctx.empty`、`michi.json` を使えます。
 
 Codec の型情報を受け取れるトップレベル関数で JSON を変換します。`michi.json_body[Input](ctx)?` または `await michi.with_json[Input](ctx, create_user)` を POST、PUT、PATCH などのハンドラ内で使えます。DTO とフィールドを公開してください。[型付き入力のテスト](tests/middleware.shiki)も参照できます。
 
@@ -349,4 +349,4 @@ Native のビルドには C コンパイラも必要です。
 
 ## License
 
-MIT
+[MIT](LICENSE) ・ [変更履歴](CHANGELOG.md)

@@ -9,11 +9,11 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISIONS = {
-    "kensa": "d6fa99461943ae70239eafd8a14cd29f802cc012",
-    "keiyaku": "a6c1090c85e46be1984c928f17297c212ba9159f",
-    "shazo": "4475c39b56bd04aafcc8d0e83bdaea9d70c56561",
-    "sekisho": "c3566a36cefd8eccef45b6924134890a2fe00f89",
-    "shiki-examples": "96ace6fb16fe17efe13d22b0ac36398a84e3920c",
+    "kensa": "f5a81e710219eff942d804a4db6fa757c2a32ef0",
+    "keiyaku": "ca61ea335e79dfd93522b09aef31c2f6349f2047",
+    "shazo": "3b5739c780629f36eacfcc62b94a68aa0b01497b",
+    "sekisho": "7e378a1ee3cc8e0a6a35f3cac0fd5aa7b0fdbc89",
+    "shiki-examples": "460ab34b90089cb7bf2ba9f5207cdb29cde10186",
 }
 
 

@@ -55,7 +55,18 @@ fn valid_prefix(prefix: String) -> Bool {
   true
 }
 
-fn descendant(prefix: String) -> String { trie.mount(prefix, "/*michi_mount_tail") }
+const MOUNT_TAIL: String = "/*michi_mount_tail"
+
+fn descendant(prefix: String) -> String { trie.mount(prefix, MOUNT_TAIL) }
+
+// Report a mount by its prefix, not by the internal wildcard.
+fn registered(path: String) -> String {
+  if !path.ends_with(MOUNT_TAIL) {
+    return path
+  }
+  let prefix = path.substring(0, path.len() - MOUNT_TAIL.len()).unwrap_or("")
+  if prefix.is_empty() { "/" } else { prefix }
+}
 
 pub trait SyncHandler {
   fn respond(self: Self, ctx: Context) -> Result[http.Response, Error]
@@ -375,7 +386,7 @@ fn select_route(app: Router, original: http.Request, peer: Option[String]) -> Pl
   }
   let (selected, found) = app.routes.select_with_context(req, peer)
   let from = if req.method == original.method { None } else { Some(original.method) }
-  let base = Plan { ctx: Context { overridden_from: from, ..found }, ..initial }
+  let base = Plan { ctx: Context { overridden_from: from, route: found.route.map(registered), ..found }, ..initial }
   match selected {
     table.Missing => fallback(app, base, true),
     table.Found(route, _) => Plan { action: route.action, errors: route.errors, layers: app.layers.concat(route.group_layers).concat(route.layers), ..base },
