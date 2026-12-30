@@ -7,11 +7,12 @@ fn config_key() -> michi.LocalKey[Config] {
   michi.json_key[Config]("app.config")
 }
 
-enum Page { Hello, Item, Admin, Private }
+enum Page { Hello, Item, Admin, Private, DocsMissing }
 
 impl michi.Handler for Page {
   async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
     match self {
+      DocsMissing => ctx.text(http.StatusNotFound, "No such page"),
       Private => ctx.text(http.StatusOk, "accepted"),
       Admin => ctx.text(http.StatusOk, "admin"),
       Item => ctx.text(http.StatusOk, ctx.param("id")?),
@@ -20,6 +21,13 @@ impl michi.Handler for Page {
         ctx.text(http.StatusOk, config.greeting + ", " + ctx.param_opt("name").unwrap_or("world"))
       },
     }
+  }
+}
+
+struct Legacy {}
+impl michi.HttpApp for Legacy {
+  async fn fetch(self: Self, req: http.Request) -> Result[http.Response, michi.Error] effects { Async } {
+    Ok(http.text(200, req.method + " " + req.path).unwrap())
   }
 }
 
@@ -46,7 +54,9 @@ impl michi.Middleware for Mark {
 pub async fn handle(req: http.Request, _scheme: String, authority: String) -> Result[http.Response, String] effects { Async, Clock, Network, Console } {
   let handlers: Array[dyn michi.Handler + Send + Sync] = [Hello, Admin]
   let admin = michi.router().get("/hello", handlers[1])
-  let app = michi.router()
+  let app = michi.router().method_override()
+    .mount("/legacy", true, Legacy {})
+    .scope("/docs", michi.router().not_found(DocsMissing))
     .use_mw(Mark { config: Config { greeting: "Hello" } })
     .get("/hello/:name?", handlers[0])
     .on_with("GET", "/private", [DemoAuth {}], Private)

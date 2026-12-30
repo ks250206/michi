@@ -88,8 +88,8 @@ fn key_for(req: http.Request, vary: Array[String]) -> Option[String] {
 fn shareable_headers(res: http.Response, vary: Array[String]) -> Bool {
   for (name, _) in res.headers {
     let key = name.to_lower()
-    // A RequestId inside the cache must be regenerated for each call.
-    if key.starts_with("x-") && key.ends_with("-id") {
+    // Never replay a request ID or timing from an earlier exchange.
+    if key == "server-timing" || (key.starts_with("x-") && key.ends_with("-id")) {
       return false
     }
   }

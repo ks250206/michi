@@ -4,7 +4,9 @@ import std.http
 import std.cache
 import std.hash
 import std.compress
-import std.regex
+import std.serde
+import std.bytes
+import negotiation.{accepts_gzip, vary}
 import context.{Context}
 import router.{Middleware}
 
@@ -14,52 +16,6 @@ fn without(res: http.Response, names: Array[String]) -> http.Response {
     if !names.contains(pair.0.to_lower()) { headers = headers.push(pair) }
   }
   http.Response { headers, ..res }
-}
-
-fn vary(res: http.Response) -> http.Response {
-  for token in res.header_values("vary").join(",").to_lower().split(",") {
-    if ["*", "accept-encoding"].contains(token.trim()) {
-      return res
-    }
-  }
-  res.with_header("vary", "Accept-Encoding")
-}
-
-fn quality(raw: String) -> Int {
-  if !regex.is_match("^(0(\\.[0-9]{0,3})?|1(\\.0{0,3})?)$", raw).unwrap_or(false) {
-    return 0
-  }
-  if raw.starts_with("1") {
-    return 1000
-  }
-  let parts = raw.split(".")
-  if parts.len() == 1 {
-    return 0
-  }
-  let frac = parts[1]
-  frac.to_int().unwrap_or(0) * (if frac.len() == 1 { 100 } else if frac.len() == 2 { 10 } else { 1 })
-}
-
-fn accepts(req: http.Request) -> Bool {
-  let mut gzip = -1
-  let mut wildcard = 0
-  let mut identity = 0
-  for token in req.header_values("accept-encoding").join(",").to_lower().split(",") {
-    let fields = token.split(";")
-    let mut q = 1000
-    if fields.len() > 1 {
-      let p = fields[1].trim().split("=")
-      q = if fields.len() == 2 && p.len() == 2 && p[0].trim() == "q" { quality(p[1].trim()) } else { 0 }
-    }
-    match fields[0].trim() {
-      "gzip" => { gzip = q },
-      "*" => { wildcard = q },
-      "identity" => { identity = q },
-      _ => (),
-    }
-  }
-  let weight = if gzip < 0 { wildcard } else { gzip }
-  weight > 0 && weight >= identity
 }
 
 pub struct Compression {
@@ -91,8 +47,8 @@ impl Middleware for Compression {
     if !self.enabled || res.body.len() < self.min_bytes || !eligible(ctx, res) {
       return res
     }
-    let reply = vary(res)
-    if !accepts(ctx.req) {
+    let reply = vary(res, "Accept-Encoding")
+    if !accepts_gzip(ctx.req) {
       return reply
     }
     let Ok(body) = compress.gzip_compress(res.body) else {
@@ -139,5 +95,57 @@ impl Middleware for Etag {
       return http.Response { status: 304, body: [], ..meta }
     }
     reply
+  }
+}
+
+pub struct PrettyJson {}
+pub fn pretty_json() -> PrettyJson { PrettyJson {} }
+
+fn json_utf8(res: http.Response) -> Bool {
+  let types = res.header_values("content-type")
+  if types.len() != 1 {
+    return false
+  }
+  let parts = types[0].to_lower().split(";")
+  let media = parts[0].trim()
+  if media != "application/json" && !media.ends_with("+json") {
+    return false
+  }
+  for i in 1..<parts.len() {
+    let pair = parts[i].split("=")
+    if pair[0].trim() == "charset" && (pair.len() != 2 || !["utf-8", "\"utf-8\""].contains(pair[1].trim())) {
+      return false
+    }
+  }
+  true
+}
+
+fn formatted(body: Array[Int]) -> Result[Array[Int], String] {
+  let value = serde.parse_json(bytes.from_utf8(body)?)?
+  bytes.utf8(serde.pretty_json(value, 2)?)
+}
+
+impl Middleware for PrettyJson {
+  fn needs_response_body(self: Self) -> Bool { true }
+  fn label(self: Self) -> String { "PrettyJson" }
+  async fn after(self: Self, _ctx: Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    if res.body.is_empty() || res.status < 200 || [204, 205, 206, 304].contains(res.status) || !json_utf8(res) {
+      return res
+    }
+    if res.header("content-encoding").is_some() || res.header("content-range").is_some() || res.header_values("cache-control").join(",").to_lower().contains("no-transform") {
+      return res
+    }
+    let Ok(body) = formatted(res.body) else {
+      return res
+    }
+    if body == res.body {
+      return res
+    }
+    let clean = without(res, ["content-length", "etag", "content-md5", "digest", "content-digest", "repr-digest"])
+    let reply = http.Response { body, ..clean }
+    if reply.header("transfer-encoding").is_some() {
+      return reply
+    }
+    reply.with_header("content-length", body.len().to_string())
   }
 }

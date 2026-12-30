@@ -1,0 +1,151 @@
+import michi
+import std.http
+import std.bytes
+
+struct External {}
+impl michi.HttpApp for External {
+  async fn fetch(self: Self, req: http.Request) -> Result[http.Response, michi.Error] effects { Async } {
+    if req.path == "/fail" {
+      return Err(michi.Internal("external"))
+    }
+    if req.path == "/missing" {
+      return Ok(http.empty(404))
+    }
+    Ok(http.Response { status: 200, headers: [("x-path", req.path), ("x-token", req.header("x-token").unwrap_or("")), ("x-method", req.method)], body: req.body })
+  }
+}
+
+struct Mark { id: String }
+impl michi.Middleware for Mark {
+  async fn after(self: Self, _ctx: michi.Context, res: http.Response, _ns: Int) -> http.Response effects { Async } {
+    res.with_header("x-order", self.id)
+  }
+}
+
+struct Recover { id: String }
+impl michi.ErrorHandler for Recover {
+  fn render(self: Self, _ctx: michi.Context, err: michi.Error) -> http.Response {
+    michi.default_error(err).with_header("x-recovered", self.id)
+  }
+}
+
+struct Miss { id: String }
+impl michi.Handler for Miss {
+  async fn handle(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    Ok(http.empty(404).with_header("x-missing", self.id))
+  }
+}
+
+struct Probe {}
+impl michi.SyncHandler for Probe {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    if ctx.req.path.ends_with("/fail") {
+      return Err(michi.Internal("failure"))
+    }
+    ctx.text(http.StatusOk, ctx.overridden_from.unwrap_or("-") + " " + ctx.req.method)
+  }
+}
+
+@test async fn mount_preserves_wire_request() effects { Async, Clock, Network, Console } {
+  let app = michi.router().recover_error(Recover { id: "parent" }).use_mw(Mark { id: "outer" })
+    .mount("/legacy", true, External {}).mount("/keep", false, External {})
+    .group("/v1", michi.router().mount("/api", true, External {}))
+  assert app.check().is_ok()
+  for (url, path) in [("/legacy", "/"), ("/legacy/?a=b", "/?a=b"), ("/%6cegacy/a%20b/%25?q=a+b", "/a%20b/%25?q=a+b"), ("/keep/a?q=1", "/keep/a?q=1"), ("/v1/api/a/", "/a/")] {
+    let request = http.post(url).with_header("x-token", "token").with_text_body("body").unwrap()
+    let res = await app.fetch(request)
+    assert res.header("x-path") == Some(path)
+    assert res.header("x-token") == Some("token") && res.header("x-method") == Some("POST")
+    assert res.body == request.body && res.header("x-order") == Some("outer")
+  }
+  assert (await app.fetch(http.get("/legacy2"))).status == 404
+  assert (await app.fetch(http.get("/legacy//x"))).status == 400
+  let missing = await app.fetch(http.get("/legacy/missing"))
+  assert missing.status == 404 && missing.header("x-recovered").is_none()
+  let error = await app.fetch(http.get("/legacy/fail"))
+  assert error.status == 500 && error.header("x-recovered") == Some("parent")
+  assert michi.router().mount("/:invalid", true, External {}).check().is_err()
+}
+
+@test async fn slash_policy() effects { Async, Clock, Network, Console } {
+  let strict = michi.router().get_sync("/docs", Probe {})
+  assert (await strict.fetch(http.get("/docs/"))).status == 404
+  let remove = strict.use_mw(michi.trailing_slash(michi.RemoveSlash))
+  let add = michi.router().use_mw(michi.trailing_slash(michi.AddSlash)).get_sync("/docs/", Probe {})
+  for (app, source, target) in [(remove, "/docs/", "/docs"), (add, "/docs", "/docs/")] {
+    for method in ["GET", "HEAD"] {
+      let res = await app.fetch(http.request(method, source + "?a=%20&b=2"))
+      assert res.status == 308 && res.header("location") == Some(target + "?a=%20&b=2")
+    }
+    assert (await app.fetch(http.get(target))).status == 200
+    assert (await app.fetch(http.post(source))).header("location").is_none()
+    for url in ["/", "//example.com", "/docs//", "/%2fexample", "/bad\\path/"] {
+      assert (await app.fetch(http.get(url))).header("location").is_none()
+    }
+  }
+}
+
+struct RequireDelete {}
+impl michi.Middleware for RequireDelete {
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    if ctx.req.method != "DELETE" {
+      return Err(michi.Forbidden("method"))
+    }
+    Ok(None)
+  }
+}
+
+@test async fn method_selection() effects { Async, Clock, Network, Console } {
+  let original = michi.router().post_sync("/", Probe {}).get_sync("/", Probe {}).put_sync("/put", Probe {})
+    .on_sync_with("DELETE", "/", [RequireDelete {}, michi.csrf("https://site.example").unwrap()], Probe {})
+  let app = original.method_override()
+  let key = "X-HTTP-Method-Override"
+  let req = http.post("/").with_header(key, "DELETE")
+  assert bytes.from_utf8((await original.fetch(req)).body).unwrap() == "- POST"
+  assert app.explain(req) == "DELETE /"
+  assert (await app.fetch(req)).status == 403
+  let ok = await app.fetch(req.with_header("origin", "https://site.example"))
+  assert bytes.from_utf8(ok.body).unwrap() == "POST DELETE"
+  assert bytes.from_utf8((await app.fetch(http.get("/").with_header(key, "DELETE"))).body).unwrap() == "- GET"
+  assert (await app.fetch(req.with_header(key, "DELETE"))).status == 400
+  for value in ["GET", "DELETE, PATCH", "CONNECT", ""] {
+    assert (await app.fetch(http.post("/").with_header(key, value))).status == 400
+  }
+  let denied = await app.fetch(http.post("/put").with_header(key, "PATCH"))
+  assert denied.status == 405 && denied.header("allow") == Some("PUT")
+  assert michi.router().group("/v1", app).check().is_err()
+}
+
+@test async fn scoped_recovery() effects { Async, Clock, Network, Console } {
+  let leaf = michi.router().use_mw(Mark { id: "leaf" }).get_sync("/fail", Probe {})
+  let api = michi.router().use_mw(Mark { id: "api" }).recover_error(Recover { id: "api" })
+    .not_found(Miss { id: "api" }).scope("/v1", leaf)
+    .scope("/v2", leaf.recover_error(Recover { id: "v2" }).not_found(Miss { id: "v2" }))
+  let site = michi.router().scope("/api", api).scope("/other", leaf)
+  let app = michi.router().host("site.example", site).use_mw(Mark { id: "root" })
+    .not_found(Miss { id: "root" }).recover_error(Recover { id: "root" })
+  assert app.check().is_ok()
+  for (path, id) in [("/api/v1", "api"), ("/api/v2", "v2"), ("/other", "root")] {
+    let url = path + "/fail"
+    for method in ["GET", "POST"] {
+      let res = await app.fetch(http.request(method, url).with_header("host", "site.example"))
+      assert res.status == (if method == "GET" { 500 } else { 405 })
+      assert res.header("x-recovered") == Some(id)
+      if method == "POST" {
+        assert res.header("allow") == Some("GET, HEAD")
+      }
+      if id != "root" {
+        assert res.header_values("x-order") == ["leaf", "api", "root"]
+      }
+    }
+    for missing in [path, path + "/unknown"] {
+      let res = await app.fetch(http.get(missing).with_header("host", "site.example"))
+      assert res.header("x-missing") == Some(id)
+    }
+  }
+  for (path, host) in [("/api/v2/a", "other.example"), ("/api2", "site.example")] {
+    let res = await app.fetch(http.get(path).with_header("host", host))
+    assert res.header("x-missing") == Some("root") && res.header_values("x-order") == ["root"]
+  }
+  assert site.scope("/api", leaf).check().is_err()
+}

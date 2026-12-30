@@ -1,0 +1,94 @@
+import michi
+import michi.negotiation as n
+import std.http
+import std.bytes
+import std.compress
+
+@test fn negotiation_priorities() {
+  let req = http.get("/")
+  let types = ["text/html", "application/json", "text/plain"]
+  assert n.media(req, types).unwrap() == "text/html"
+  assert n.media(req, []).is_err()
+  assert n.media(req.with_header("accept", "text/*;q=0.9, text/html;q=0, */*;q=0.5"), types).unwrap() == "text/plain"
+  assert n.media(req.with_header("accept", "text/*;q=0.2").with_header("accept", "APPLICATION/JSON;q=0.75"), types).unwrap() == "application/json"
+  assert n.media(req.with_header("accept", "application/json, text/html"), types).unwrap() == "text/html"
+  for value in ["image/jpeg", "*/*;q=0", "text/plain;q=1.01", "*/*;q=bad"] {
+    let Err(err) = n.media(req.with_header("accept", value), types) else { panic("expected rejection") }
+    assert michi.default_error(err).status == 406
+  }
+  let languages = ["ja-JP", "en-US", "en-GB"]
+  let english = req.with_header("accept-language", "EN-us;q=0, en;q=0.8, *;q=0.1")
+  assert n.language(english, languages).unwrap() == "en-GB"
+  assert n.locale(req.with_header("accept-language", "ja, *;q=0"), languages).unwrap().tag == "ja-JP"
+  assert n.language(req.with_header("accept-language", "e"), languages).is_err()
+  let res = http.empty(200).with_header("vary", "Origin, ACCEPT")
+  assert n.vary(res, "Accept").header_values("vary") == ["Origin, ACCEPT"]
+  assert n.vary(http.empty(200).with_header("vary", "*"), "Accept").header_values("vary") == ["*"]
+}
+
+struct Data {}
+impl michi.SyncHandler for Data {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let json = bytes.utf8("{\"name\":\"日本語\"}").unwrap()
+    let body = match ctx.req.path { "/bad" => [123], "/invalid" => [255], _ => json }
+    let mime = match ctx.req.path {
+      "/plain" => "text/plain",
+      "/charset" => "application/json; charset=iso-8859-1",
+      _ => "application/problem+json; charset=UTF-8",
+    }
+    let res = http.Response { status: 200, body, headers: [("content-type", mime), ("content-length", body.len().to_string()), ("etag", "\"old\""), ("digest", "stale")] }
+    match ctx.req.path {
+      "/br" => Ok(res.with_header("content-encoding", "br")),
+      "/range" => Ok(res.with_header("content-range", "bytes 1-10/100")),
+      "/untouched" => Ok(res.with_header("cache-control", "no-transform")),
+      _ => Ok(n.vary(res.with_header("vary", "Origin"), "Accept")),
+    }
+  }
+}
+
+@test async fn pretty_variants() effects { Async, Network, Clock, Console } {
+  let base = michi.router().get_sync("/*path", Data {})
+  let pretty = base.use_mw(michi.pretty_json())
+  let original = await base.fetch(http.get("/"))
+  let reply = await pretty.fetch(http.get("/"))
+  assert original.body != reply.body
+  let text = bytes.from_utf8(reply.body).unwrap()
+  assert text.contains("\n  \"name\": \"日本語\"")
+  assert reply.header_values("content-length") == [reply.body.len().to_string()]
+  assert reply.header("etag").is_none() && reply.header("digest").is_none()
+  for path in ["/bad", "/invalid", "/charset", "/br", "/range", "/untouched", "/plain"] {
+    let before = await base.fetch(http.get(path))
+    let after = await pretty.fetch(http.get(path))
+    assert before.body == after.body && before.headers == after.headers
+  }
+  let req = http.get("/").with_header("accept-encoding", "gzip")
+  let app = base.use_mw(michi.etag()).use_mw(michi.Compression { min_bytes: 1, .. }).use_mw(michi.pretty_json())
+  let compressed = await app.fetch(req)
+  assert compress.gunzip_text(compressed.body).unwrap() == text
+  assert compressed.header_values("vary") == ["Origin", "Accept", "Accept-Encoding"]
+  let tag = compressed.header("etag").unwrap()
+  assert tag != "\"old\"" && compressed.header_values("content-length") == [compressed.body.len().to_string()]
+  assert (await app.fetch(req.with_header("if-none-match", tag))).status == 304
+}
+
+struct Early {}
+impl michi.Middleware for Early {
+  async fn before(self: Self, ctx: michi.Context) -> Result[Option[http.Response], michi.Error] effects { Async } {
+    if ctx.req.path == "/early" {
+      return Ok(Some(http.empty(202).with_header("server-timing", "db;dur=1")))
+    }
+    Ok(None)
+  }
+}
+
+@test async fn request_timing() effects { Async, Clock, Network, Console } {
+  for bad in ["", "a,b", "total;dur=0", "foo\r\nbar"] {
+    assert michi.server_timing(bad).is_err()
+  }
+  let app = michi.router().use_mw(michi.server_timing("app").unwrap()).use_mw(Early {})
+  let pair = await Task.join(app.fetch(http.get("/early")), app.fetch(http.get("/missing")))
+  let values = pair[0].header_values("server-timing")
+  assert pair[0].status == 202 && values.len() == 2 && values[0] == "db;dur=1" && values[1].starts_with("app;dur=")
+  assert pair[1].status == 404 && pair[1].header_values("server-timing").len() == 1
+  assert pair[1].header("server-timing").unwrap().starts_with("app;dur=")
+}

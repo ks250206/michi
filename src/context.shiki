@@ -123,6 +123,7 @@ pub struct Context {
   pub req: http.Request,
   pub params: Array[(String, String)],
   pub remote_addr: Option[String],
+  pub overridden_from: Option[String] = None,
   pub locals: Locals = Locals { values: Map.new() },
 }
 

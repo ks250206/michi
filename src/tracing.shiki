@@ -71,3 +71,21 @@ impl Middleware for RequestId {
     http.Response { headers: headers.push((self.header, id)), ..res }
   }
 }
+
+pub struct ServerTiming { name: String }
+
+pub fn server_timing(name: String) -> Result[ServerTiming, String] {
+  if name.byte_len() > 64 || !regex.is_match("^[a-zA-Z0-9._-]{1,64}$", name)? {
+    return Err("invalid server timing metric")
+  }
+  Ok(ServerTiming { name })
+}
+
+impl Middleware for ServerTiming {
+  fn label(self: Self) -> String { "ServerTiming" }
+  async fn after(self: Self, _ctx: Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async } {
+    let us = if elapsed_ns > 0 { elapsed_ns / 1000 } else { 0 }
+    let fraction = (1000 + us % 1000).to_string().substring(1, 4).unwrap_or("000")
+    res.with_header("server-timing", self.name + ";dur=" + (us / 1000).to_string() + "." + fraction)
+  }
+}

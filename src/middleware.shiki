@@ -5,6 +5,7 @@ import router.{Middleware}
 import std.http
 import std.ip
 import host
+import trie
 import tracing.{trace_id}
 
 pub struct Cors {
@@ -64,7 +65,8 @@ pub fn logger() -> Logger { Logger {} }
 impl Middleware for Logger {
   fn label(self: Self) -> String { "Logger" }
   async fn after(self: Self, ctx: Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async, Console } {
-    println(trace_id(ctx).unwrap_or("-") + " " + ctx.remote_addr.unwrap_or("-") + " " + ctx.req.method + " " + http.path_only(ctx.req) + " " + res.status.to_string() + " " + elapsed_ns.to_string() + "ns")
+    let method = match ctx.overridden_from { Some(original) => original + "->" + ctx.req.method, None => ctx.req.method }
+    println(trace_id(ctx).unwrap_or("-") + " " + ctx.remote_addr.unwrap_or("-") + " " + method + " " + http.path_only(ctx.req) + " " + res.status.to_string() + " " + elapsed_ns.to_string() + "ns")
     res
   }
 }
@@ -220,5 +222,36 @@ impl Middleware for IpRestriction {
       }
     }
     Ok(None)
+  }
+}
+
+pub enum SlashMode { AddSlash, RemoveSlash }
+pub struct TrailingSlash { mode: SlashMode }
+
+pub fn trailing_slash(mode: SlashMode) -> TrailingSlash { TrailingSlash { mode } }
+
+impl Middleware for TrailingSlash {
+  fn label(self: Self) -> String { "TrailingSlash" }
+  async fn before(self: Self, ctx: Context) -> Result[Option[http.Response], Error] effects { Async } {
+    if !["GET", "HEAD"].contains(ctx.req.method) || ctx.req.header("upgrade").is_some() {
+      return Ok(None)
+    }
+    let path = http.path_only(ctx.req)
+    if path == "/" || path.contains("//") || path.contains("#") || trie.decode(path).is_err() {
+      return Ok(None)
+    }
+    let target = match self.mode {
+      AddSlash => if path.ends_with("/") {
+        return Ok(None)
+      } else { path + "/" },
+      RemoveSlash => if !path.ends_with("/") {
+        return Ok(None)
+      } else { path.substring(0, path.len() - 1).unwrap_or("/") },
+    }
+    let suffix = ctx.req.path.substring(path.len(), ctx.req.path.len()).unwrap_or("")
+    match http.redirect(308, target + suffix) {
+      Ok(reply) => Ok(Some(reply)),
+      Err(_) => Ok(None),
+    }
   }
 }
