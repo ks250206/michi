@@ -1,0 +1,61 @@
+---
+title: Michi 公式ガイド
+description: Shiki の HTTP ルーティング・WebSocket・テスト用ライブラリ Michi（道）の公式ガイドです。1 つのルート定義を通信なしテスト、HTTP サーバー、WebSocket、SSG、WASI で共用できます。
+template: splash
+hero:
+  title: 'Michi <span>道</span>'
+  tagline: Shiki 向けの軽量・型安全な HTTP ルーターです。1 つのルート定義を、通信なしの単体テスト、HTTP サーバー、同一ポートの WebSocket・SSE、静的サイト生成、Native AOT、WASI 0.2（Wasmtime / Spin）でそのまま動かせます。
+  image:
+    html: '<img src="./hero.svg" alt="Michi のルーティング構成図" />'
+  actions:
+    - text: はじめる
+      link: ./guide/start/
+      icon: right-arrow
+    - text: API リファレンス
+      link: ./reference/api/
+      icon: open-book
+      variant: secondary
+---
+
+## 1 つのルーターを、テストにも本番サーバーにも
+
+Michi は標準ライブラリ `std.http` と `std.web` の上に薄く構築されています。ルーターは値として組み立てられ、`app.check()` でパスの競合や正規表現の誤りを起動前に検証し、`app.fetch(req)` でソケットを開かずにテストできます。
+
+```shiki
+import michi
+import std.http
+
+struct Hello {}
+
+impl michi.Handler for Hello {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let name = ctx.param_opt("name").unwrap_or("world")
+    ctx.text(http.StatusOk, "Hello, " + name)
+  }
+}
+
+@test async fn hello() effects { Async, Network, Clock, Console } {
+  let app = michi.router().get("/hello/:name?", Hello {})
+  assert app.check().is_ok()
+  assert (await app.fetch(http.get("/hello"))).status == 200
+  let res = await app.fetch(http.get("/hello/michi"))
+  assert res.status == 200
+}
+```
+
+## 目的から探す
+
+- [導入と最初のルーター](./guide/start/)：`shiki.toml` での依存追加、最小のハンドラ、通信なしの単体テスト
+- [ルーティング](./guide/routing/)：静的・正規表現制約・省略可能パラメータ・ワイルドカード、ホスト分岐、`group` / `scope` / `mount`、末尾スラッシュとメソッド上書き
+- [ミドルウェアとセキュリティ](./guide/middleware/)：オニオン実行、ガード合成、CORS・CSRF・JWT・Basic 認証、入力検証、本文上限、圧縮・ETag・キャッシュ、ローカル値共有
+- [サーバー・WebSocket・SSG・WASI](./guide/runtime/)：`serve` / `serve_stream`、同一ポート WebSocket と SSE、静的配信、リバースプロキシ、SSR・SSG、Native AOT / Wasmtime / Spin
+- [型付きルート・契約生成・拡張](./guide/typed/)：`michi.table` と共有状態、`michi.dispatch`、`michi_json` の直接登録、OpenAPI 3.1 / Shiki RPC / TypeScript SDK 生成
+- [API リファレンス](./reference/api/)：公開モジュール、型、トレイト、関数シグネチャの一覧
+
+## 関連するガイド
+
+- [Shiki 言語ガイド](https://ks250206.github.io/shiki-lang/)：Shiki Edition 2026 の文法、型システム、エフェクト、`std.http` / `std.web`
+- [Sekisho（関所）](https://ks250206.github.io/sekisho/)：Michi アプリ向けの OIDC ログイン、Cookie セッション、権限チェック
+- [Kensa（検査）](https://ks250206.github.io/kensa/)：JSON とフォームに同じ入力規則を適用するバリデーションライブラリ
+- [Keiyaku（契約）](https://ks250206.github.io/keiyaku/)：Shiki による API 契約定義と OpenAPI 3.1・Shiki / TypeScript クライアント生成
+- [Shiki Ext（`observe_michi`）](https://ks250206.github.io/shiki-ext/)：Michi のリクエスト計測・オブザーバビリティ連携を含む開発支援ライブラリ群
