@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 410" role="img" aria-label="Michi のルーティング構成図">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f7faff"/>
+      <stop offset="100%" stop-color="#eef3fc"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#244b8a"/>
+      <stop offset="100%" stop-color="#3562b3"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1.5L8.5 5L1 8.5Z" fill="#4c7bd9"/>
+    </marker>
+    <style>
+      .t-sans { font-family: "Inter", "Hiragino Sans", "Noto Sans JP", sans-serif; }
+      .t-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Card background -->
+  <rect x="4" y="4" width="592" height="402" rx="18" fill="url(#bg)" stroke="#d4e0f4" stroke-width="1.5"/>
+
+  <!-- Subtle header bar -->
+  <text x="28" y="34" class="t-sans" font-size="12" font-weight="700" fill="#244b8a" letter-spacing="0.06em">MICHI UNIFIED ROUTING</text>
+  <rect x="454" y="20" width="118" height="20" rx="10" fill="#e1ebfb"/>
+  <text x="513" y="34" text-anchor="middle" class="t-mono" font-size="10.5" font-weight="600" fill="#244b8a">std.http / std.web</text>
+
+  <!-- Step 1: Request -->
+  <rect x="28" y="60" width="544" height="58" rx="12" fill="#ffffff" stroke="#c8d8f2" stroke-width="1.2"/>
+  <rect x="42" y="75" width="76" height="28" rx="7" fill="#e6eefc"/>
+  <text x="80" y="93" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#244b8a">Request</text>
+  <text x="134" y="85" class="t-mono" font-size="12" font-weight="600" fill="#1e2d4d">GET /v1/users/:id{[0-9]+}   ·   WS /v1/echo</text>
+  <text x="134" y="104" class="t-sans" font-size="11.5" fill="#566785">Host / :authority · パラメータ · ヘッダー · Cookie · JSON 本文</text>
+
+  <!-- Arrow Request -> Core -->
+  <line x1="300" y1="118" x2="300" y2="144" stroke="#4c7bd9" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Step 2: Router + Pipeline -->
+  <rect x="28" y="148" width="544" height="106" rx="14" fill="url(#core)"/>
+  <text x="46" y="174" class="t-sans" font-size="14" font-weight="700" fill="#ffffff">Router / Table</text>
+  <text x="164" y="174" class="t-sans" font-size="11.5" fill="#c7dbfb">1 つのルート定義をすべての実行先で共用</text>
+
+  <!-- 3 inner pipeline pills -->
+  <rect x="46" y="188" width="160" height="50" rx="9" fill="#ffffff" fill-opacity="0.14" stroke="#93b4f5" stroke-opacity="0.45"/>
+  <text x="126" y="209" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#ffffff">Segment Trie</text>
+  <text x="126" y="227" text-anchor="middle" class="t-sans" font-size="10.5" fill="#dbe8ff">制約・ホスト・自動 405/HEAD</text>
+
+  <path d="M212 213H224" stroke="#93b4f5" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="228" y="188" width="160" height="50" rx="9" fill="#ffffff" fill-opacity="0.14" stroke="#93b4f5" stroke-opacity="0.45"/>
+  <text x="308" y="209" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#ffffff">Middleware &amp; Guards</text>
+  <text x="308" y="227" text-anchor="middle" class="t-sans" font-size="10.5" fill="#dbe8ff">JWT・CORS・CSRF・制限・検証</text>
+
+  <path d="M394 213H406" stroke="#93b4f5" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="410" y="188" width="144" height="50" rx="9" fill="#ffffff" fill-opacity="0.14" stroke="#93b4f5" stroke-opacity="0.45"/>
+  <text x="482" y="209" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#ffffff">Context &amp; Locals</text>
+  <text x="482" y="227" text-anchor="middle" class="t-sans" font-size="10.5" fill="#dbe8ff">型付き共有・エラー整形</text>
+
+  <!-- Branching paths from Core to 5 targets -->
+  <path d="M300 254V274" stroke="#4c7bd9" stroke-width="2"/>
+  <path d="M80 274H520" stroke="#4c7bd9" stroke-width="2"/>
+  <line x1="80" y1="274" x2="80" y2="292" stroke="#4c7bd9" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="190" y1="274" x2="190" y2="292" stroke="#4c7bd9" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="300" y1="274" x2="300" y2="292" stroke="#4c7bd9" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="410" y1="274" x2="410" y2="292" stroke="#4c7bd9" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="520" y1="274" x2="520" y2="292" stroke="#4c7bd9" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- 5 Target Cards -->
+  <!-- 1: Test -->
+  <rect x="28" y="298" width="102" height="86" rx="10" fill="#ffffff" stroke="#c8d8f2" stroke-width="1.2"/>
+  <rect x="28" y="298" width="102" height="6" rx="3" fill="#4c7bd9"/>
+  <text x="79" y="328" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#1e2d4d">単体テスト</text>
+  <text x="79" y="347" text-anchor="middle" class="t-mono" font-size="10.5" fill="#244b8a">app.fetch</text>
+  <text x="79" y="368" text-anchor="middle" class="t-sans" font-size="10" fill="#566785">通信なしで検証</text>
+
+  <!-- 2: HTTP Server -->
+  <rect x="139" y="298" width="102" height="86" rx="10" fill="#ffffff" stroke="#c8d8f2" stroke-width="1.2"/>
+  <rect x="139" y="298" width="102" height="6" rx="3" fill="#244b8a"/>
+  <text x="190" y="328" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#1e2d4d">HTTP サーバー</text>
+  <text x="190" y="347" text-anchor="middle" class="t-mono" font-size="10.5" fill="#244b8a">serve</text>
+  <text x="190" y="368" text-anchor="middle" class="t-sans" font-size="10" fill="#566785">並行・graceful 停止</text>
+
+  <!-- 3: WebSocket / SSE -->
+  <rect x="250" y="298" width="102" height="86" rx="10" fill="#ffffff" stroke="#c8d8f2" stroke-width="1.2"/>
+  <rect x="250" y="298" width="102" height="6" rx="3" fill="#4c7bd9"/>
+  <text x="301" y="328" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#1e2d4d">WS / SSE</text>
+  <text x="301" y="347" text-anchor="middle" class="t-mono" font-size="10.5" fill="#244b8a">serve_stream</text>
+  <text x="301" y="368" text-anchor="middle" class="t-sans" font-size="10" fill="#566785">同一ポート・静的配信</text>
+
+  <!-- 4: SSG / Pages -->
+  <rect x="361" y="298" width="102" height="86" rx="10" fill="#ffffff" stroke="#c8d8f2" stroke-width="1.2"/>
+  <rect x="361" y="298" width="102" height="6" rx="3" fill="#244b8a"/>
+  <text x="412" y="328" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#1e2d4d">SSR / SSG</text>
+  <text x="412" y="347" text-anchor="middle" class="t-mono" font-size="10.5" fill="#244b8a">michi.pages</text>
+  <text x="412" y="368" text-anchor="middle" class="t-sans" font-size="10" fill="#566785">HTML 生成と静的出力</text>
+
+  <!-- 5: Native / WASI -->
+  <rect x="472" y="298" width="100" height="86" rx="10" fill="#ffffff" stroke="#c8d8f2" stroke-width="1.2"/>
+  <rect x="472" y="298" width="100" height="6" rx="3" fill="#93b4f5"/>
+  <text x="522" y="328" text-anchor="middle" class="t-sans" font-size="12" font-weight="700" fill="#1e2d4d">Native / WASI</text>
+  <text x="522" y="347" text-anchor="middle" class="t-mono" font-size="10.5" fill="#244b8a">AOT / Spin</text>
+  <text x="522" y="368" text-anchor="middle" class="t-sans" font-size="10" fill="#566785">Wasmtime・Spin 対応</text>
+</svg>
