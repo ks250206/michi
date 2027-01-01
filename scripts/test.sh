@@ -34,4 +34,5 @@ expect_type_mismatch() {
 expect_type_mismatch wrong-effect "Random effect" SHK-E001
 expect_type_mismatch wrong-state "expected Config, found Other"
 expect_type_mismatch wrong-local "expected Int, found String"
+expect_type_mismatch wrong-endpoint "expected String, found Int"
 SHIKI_FRONTEND=stage2 expect_type_mismatch wrong-json "does not implement michi_json.JsonHandler[main.Flag]" SHK-T007

@@ -1,0 +1,116 @@
+import michi
+import michi.extract as x
+import michi.validation as v
+import std.http
+import std.bytes
+
+struct Service { calls: Mutex[Int], prefix: String }
+struct Show { calls: Mutex[Int] }
+struct Mark { prefix: String }
+
+impl michi.Middleware for Mark {
+  async fn prepare_locals(self: Self, ctx: michi.Context) -> Result[michi.Locals, michi.Error] effects { Async } {
+    michi.set_local(ctx.locals, michi.string_key("prefix"), self.prefix)
+  }
+  async fn after(self: Self, _ctx: michi.Context, res: http.Response, _elapsed: Int) -> http.Response effects { Async } {
+    res.with_header("x-marker", self.prefix)
+  }
+}
+
+async fn show(calls: Mutex[Int], args: (Int, String)) -> Result[String, michi.Error] effects { Async } {
+  let _ = await Mutex.with(calls, fn(n: Int) { (n + 1, ()) })
+  if args.0 < 0 {
+    return Err(michi.Forbidden("negative"))
+  }
+  Ok(args.1 + args.0.to_string())
+}
+
+impl michi.Handler for Show {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    let args = x.pair(x.path_int("id"), x.extension(michi.string_key("prefix")))
+    await michi.invoke(ctx, self.calls, args, show)
+  }
+}
+
+struct Explain {}
+impl michi.ErrorHandler for Explain {
+  fn render(self: Self, _ctx: michi.Context, err: michi.Error) -> http.Response {
+    match err {
+      michi.InvalidInput(code, source, field) => http.text(code, source + "." + field).unwrap(),
+      _ => michi.default_error(err),
+    }
+  }
+}
+
+@test async fn typed_routes() effects { Async, Clock, Network, Console } {
+  let calls = (await Mutex.new(0)).unwrap()
+  let routes = michi.with_state(michi.router(), Service { calls, prefix: "item:" })
+    .use_mw(fn(s: Service) { Mark { prefix: s.prefix } })
+    .get("/:id", fn(s: Service) { Show { calls: s.calls } })
+    .into_router().recover_error(Explain {})
+  let bad = await routes.fetch(http.get("/abc"))
+  assert bad.status == 400 && bytes.from_utf8(bad.body) == Ok("path.id")
+  assert bad.header("x-marker") == Some("item:")
+  let pair = await Task.join(routes.fetch(http.get("/42")), routes.fetch(http.get("/3")))
+  assert bytes.from_utf8(pair[0].body) == Ok("item:42")
+  assert bytes.from_utf8(pair[1].body) == Ok("item:3")
+  assert (await Mutex.with(calls, fn(n: Int) { (n, n) })) == Ok(2)
+  let head = await routes.fetch(http.request("HEAD", "/2"))
+  assert head.status == 200 && head.body.is_empty()
+  assert (await routes.fetch(http.get("/-1"))).status == 403
+}
+
+pub struct User { pub name: String }
+struct Created { user: User }
+impl michi.IntoResponse for Created {
+  fn into_response(self: Self) -> Result[http.Response, michi.Error] {
+    michi.json(http.StatusCreated, self.user)
+  }
+}
+async fn create(prefix: String, args: (Int, User)) -> Result[Created, michi.Error] effects { Async } {
+  Ok(Created { user: User { name: prefix + args.0.to_string() + args.1.name } })
+}
+struct Create { prefix: String }
+impl michi.Handler for Create {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    await michi.invoke(ctx, self.prefix, x.pair(x.query_int("page"), x.json[User]()), create)
+  }
+}
+
+@test async fn json_and_custom_response() effects { Async, Clock, Network, Console } {
+  let app = michi.with_state(michi.router(), "p").post("/", fn(s: String) { Create { prefix: s } }).into_router().recover_error(Explain {})
+  let good = await app.fetch(http.post("/?page=3").with_json_body("{\"name\":\"Jo\"}").unwrap())
+  assert good.status == 201 && bytes.from_utf8(good.body) == Ok("{\"name\":\"p3Jo\"}")
+  for (path, reason) in [("/", "query.page"), ("/?page=1&page=2", "query.page"), ("/?page=1", "json.$")] {
+    let bad = await app.fetch(http.post(path).with_json_body("{}").unwrap())
+    assert bad.status == 400 && bytes.from_utf8(bad.body) == Ok(reason)
+  }
+  assert michi.into_response(http.StatusCreated).unwrap().status == 201
+  assert michi.into_response(good).unwrap().body == good.body
+}
+
+fn tags(f: v.Fields) -> Result[Int, michi.Error] {
+  Ok(f.many("tag")?.len())
+}
+fn method(ctx: michi.Context) -> Result[String, michi.Error] { Ok(ctx.req.method) }
+
+struct Inspect { limit: Int }
+impl michi.SyncHandler for Inspect {
+  fn respond(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] {
+    let meta = x.pair(x.header("X-Name"), x.cookie("name")).extract(ctx)?
+    let tag_count = x.fields(v.Query, tags).extract(ctx)?
+    let name = x.form("name", self.limit).extract(ctx)?
+    let verb = michi.extractor(method).extract(ctx)?
+    assert x.extension(michi.int_key("absent")).extract(ctx).is_err()
+    michi.into_response(verb + meta.0 + meta.1 + name + tag_count.to_string())
+  }
+}
+
+@test async fn sync_input_sources() effects { Async, Clock, Network, Console } {
+  let app = michi.with_state(michi.router(), 1024).on_sync("POST", "/", fn(limit: Int) { Inspect { limit } }).into_router().recover_error(Explain {})
+  let req = http.post("/?tag=a&tag=b").with_header("x-name", "H").with_header("Cookie", "name=C").with_header("Content-Type", "application/x-www-form-urlencoded")
+  let good = await app.fetch(req.with_body(bytes.utf8("name=F").unwrap()))
+  assert bytes.from_utf8(good.body) == Ok("POSTHCF2")
+  let bad = await app.fetch(req.with_body(bytes.utf8("name=a&name=b").unwrap()))
+  assert bad.status == 400 && bytes.from_utf8(bad.body) == Ok("form.name")
+}

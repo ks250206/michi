@@ -1,5 +1,6 @@
 import std.http
 import michi
+import michi.extract as x
 
 pub struct Config { pub greeting: String }
 
@@ -21,6 +22,16 @@ impl michi.Handler for Page {
         ctx.text(http.StatusOk, config.greeting + ", " + ctx.param_opt("name").unwrap_or("world"))
       },
     }
+  }
+}
+
+struct Welcome { greeting: String }
+async fn welcome(greeting: String, args: (String, Int)) -> Result[String, michi.Error] effects { Async } {
+  Ok(greeting + ", " + args.0 + " #" + args.1.to_string())
+}
+impl michi.Handler for Welcome {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    await michi.invoke(ctx, self.greeting, x.pair(x.path("name"), x.query_int("n")), welcome)
   }
 }
 
@@ -54,10 +65,12 @@ impl michi.Middleware for Mark {
 pub async fn handle(req: http.Request, _scheme: String, authority: String) -> Result[http.Response, String] effects { Async, Clock, Network, Console } {
   let handlers: Array[dyn michi.Handler + Send + Sync] = [Hello, Admin]
   let admin = michi.router().get("/hello", handlers[1])
-  let app = michi.router().method_override()
+  let app = michi.with_state(michi.router(), Config { greeting: "Hello" })
+    .use_mw(fn(c: Config) { Mark { config: c } })
+    .get("/welcome/:name", fn(c: Config) { Welcome { greeting: c.greeting } })
+    .into_router().method_override()
     .mount("/legacy", true, Legacy {})
     .scope("/docs", michi.router().not_found(DocsMissing))
-    .use_mw(Mark { config: Config { greeting: "Hello" } })
     .get("/hello/:name?", handlers[0])
     .on_with("GET", "/private", [DemoAuth {}], Private)
     .get("/items/:id{[0-9]+}", Item)

@@ -1,0 +1,29 @@
+module response
+
+import std.http
+import context.{Error, Internal}
+
+pub trait IntoResponse {
+  fn into_response(self: Self) -> Result[http.Response, Error]
+}
+
+pub fn into_response[T: IntoResponse](value: T) -> Result[http.Response, Error] {
+  value.into_response()
+}
+
+impl IntoResponse for http.Response {
+  fn into_response(self: Self) -> Result[http.Response, Error] { Ok(self) }
+}
+
+impl IntoResponse for http.StatusCode {
+  fn into_response(self: Self) -> Result[http.Response, Error] { Ok(self.empty()) }
+}
+
+impl IntoResponse for String {
+  fn into_response(self: Self) -> Result[http.Response, Error] {
+    match http.StatusOk.text(self) {
+      Ok(res) => Ok(res),
+      Err(message) => Err(Internal(message)),
+    }
+  }
+}
