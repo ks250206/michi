@@ -27,6 +27,10 @@ curl -i --json '{}' http://127.0.0.1:8763/v1/messages
 
 同じポートの `ws://127.0.0.1:8763/v1/echo` は受信したテキストを返します。[実装例](examples/api/src/main.shiki)と[許可ポリシー](examples/api/policy.json)を参照してください。自分のプロジェクトでは `shiki add michi --path ../michi` で取り込めます。
 
+## DB や乱数を使うハンドラー
+
+[追加パッケージ `michi_effects`](docs/extensions.md#ハンドラーから-db-や乱数を使う) を使うと、`impl fx.Handler[Database] for Read` の中から直接 `Db.query` を呼べます。Shiki v0.14.3 の Native AOT 用です。従来の `michi.router()` と基本パッケージは v0.14.1 のまま利用できます。
+
 ## ルートを作る
 
 ```shiki

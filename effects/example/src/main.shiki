@@ -1,0 +1,66 @@
+import michi
+import michi_effects as fx
+import std.http
+import std.web
+import std.bytes
+
+pub struct Record { pub id: Int }
+
+struct Read {}
+impl fx.Handler[Database] for Read {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Database } {
+    let rows: Result[Array[Record], String] = await Db.query("sample", "echo", ctx.param_int("id")?)
+    let data = rows.ok().ok_or(michi.Internal("query failed"))?
+    let row = data.get(0).ok_or(michi.NotFound("missing row"))?
+    ctx.text(http.StatusOk, row.id.to_string())
+  }
+}
+
+struct Draw {}
+impl fx.Handler[Random] for Draw {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Random } {
+    let Ok(data) = await Random.bytes(8) else {
+      return Err(michi.Internal("random unavailable"))
+    }
+    ctx.text(http.StatusOk, bytes.hex(data).ok().ok_or(michi.Internal("encoding failed"))?)
+  }
+}
+
+struct Health {}
+impl fx.Handler for Health {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async } {
+    ctx.text(http.StatusOk, "ok")
+  }
+}
+
+async fn health_only() effects { Async, Clock, Network, Console } {
+  let app = fx.router[Health]().get("/health", Health {})
+  assert (await fx.fetch(app, http.get("/health"), None)).status == 200
+}
+
+async fn client(addr: String) -> Result[Unit, String] effects { Async, Network } {
+  let res = await web.request(addr, http.get("/items/42"))?
+  assert res.status == 200 && bytes.from_utf8(res.body)? == "42"
+  assert res.header("x-content-type-options") == Some("nosniff")
+  let draw = await web.request(addr, http.post("/draw"))?
+  assert draw.status == 200 && draw.body.len() == 16
+  Ok(())
+}
+
+async fn main() -> Result[Unit, String] effects { Async, Clock, Network, Console, Random, Database } {
+  await health_only()
+  let api = fx.router[dyn fx.Handler[Database, Random] + Send + Sync]()
+    .get("/health", Health {}).post("/draw", Draw {}).get("/items/:id", Read {})
+    .use_mw(michi.secure_headers())
+  api.check()?
+  let wrong = await fx.fetch(api, http.post("/items/42"), None)
+  assert wrong.status == 405 && wrong.header("allow") == Some("GET, HEAD")
+  assert (await fx.fetch(api, http.get("/missing"), None)).status == 404
+  assert (await fx.fetch(api, http.get("/health"), None)).status == 200
+  let addr = "127.0.0.1:18774"
+  let server = await Http.listen(addr)?
+  let results = await Task.join(fx.serve(server, api, michi.ServeConfig { count: 2, .. }), client(addr))
+  let _ = await Http.close(server)
+  for result in results { result? }
+  Ok(())
+}

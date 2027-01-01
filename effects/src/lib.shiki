@@ -1,0 +1,29 @@
+import std.http
+import std.web
+import michi
+import michi.table
+
+pub trait Handler[effect e] {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console | e }
+}
+
+pub fn router[H]() -> michi.App[H] {
+  michi.app(table.routes[H]())
+}
+
+pub async fn fetch[effect e, H: Handler[e]](app: michi.App[H], req: http.Request, peer: Option[String]) -> http.Response effects { Async, Clock, Network, Console | e } {
+  let call = async fn(h: H, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Clock, Network, Console | e } {
+    await h.handle(ctx)
+  }
+  await michi.dispatch(app, req, peer, call)
+}
+
+// std.web passes a complete request. Only the caller knows the extra effects.
+pub async fn serve[effect e, H: Handler[e] + Send + Sync](server: HttpServer, app: michi.App[H], config: michi.ServeConfig) -> Result[Unit, String] effects { Async, Clock, Network, Console | e } {
+  app.check()?
+  let bounded = app.use_mw(michi.body_limit(config.body_limit)?)
+  let handle = async fn(req: http.Request) -> Result[http.Response, String] effects { Async, Clock, Network, Console | e } {
+    Ok(await fetch(bounded, req, None))
+  }
+  await web.serve_concurrent(server, handle, config.options())
+}

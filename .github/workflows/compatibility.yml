@@ -71,3 +71,21 @@ jobs:
       - name: Check latest downstream packages
         if: github.event_name == 'schedule'
         run: python3 scripts/ecosystem.py --latest
+
+  effects:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run the effect-parameter extension on Shiki 0.14.3
+        run: |
+          name=shiki-0.14.3-x86_64-unknown-linux-gnu
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$name.zip" \
+            "https://github.com/ks250206/shiki-lang/releases/download/v0.14.3/$name.zip"
+          echo "e2082277c045bcc45dc8e8f962166479e806009669a1e4b276796da3272549c4  $RUNNER_TEMP/$name.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP/shiki"
+          export PATH="$RUNNER_TEMP/shiki/$name:$PATH"
+          scripts/test_effects.sh
