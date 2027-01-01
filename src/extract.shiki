@@ -1,0 +1,71 @@
+module extract
+
+import std.http
+import context.{Context, LocalKey, Error, InvalidInput, Internal, json_body, get_local}
+import validation
+import response.{IntoResponse}
+
+pub struct Extractor[T] {
+  read: fn(Context) -> Result[T, Error],
+}
+
+pub fn extractor[T](read: fn(Context) -> Result[T, Error]) -> Extractor[T] {
+  Extractor { read }
+}
+
+impl[T] Extractor[T] {
+  pub fn extract(self: Self, ctx: Context) -> Result[T, Error] {
+    let read = self.read
+    read(ctx)
+  }
+}
+
+pub fn pair[A, B](left: Extractor[A], right: Extractor[B]) -> Extractor[(A, B)] {
+  extractor(fn(ctx: Context) -> Result[(A, B), Error] {
+    let a = left.extract(ctx)?
+    let b = right.extract(ctx)?
+    Ok((a, b))
+  })
+}
+
+pub fn fields[T](source: validation.Source, decode: fn(validation.Fields) -> Result[T, Error]) -> Extractor[T] {
+  extractor(fn(ctx: Context) -> Result[T, Error] {
+    decode(validation.read(ctx, source)?)
+  })
+}
+
+fn text(source: validation.Source, name: String) -> Extractor[String] {
+  fields(source, fn(f: validation.Fields) { f.text(name) })
+}
+
+fn number(source: validation.Source, name: String) -> Extractor[Int] {
+  fields(source, fn(f: validation.Fields) -> Result[Int, Error] {
+    f.text(name)?.to_int().ok_or(f.invalid(name))
+  })
+}
+
+pub fn path(name: String) -> Extractor[String] { text(validation.Path, name) }
+pub fn path_int(name: String) -> Extractor[Int] { number(validation.Path, name) }
+pub fn query(name: String) -> Extractor[String] { text(validation.Query, name) }
+pub fn query_int(name: String) -> Extractor[Int] { number(validation.Query, name) }
+pub fn header(name: String) -> Extractor[String] { text(validation.Headers, name) }
+pub fn cookie(name: String) -> Extractor[String] { text(validation.Cookies, name) }
+pub fn form(name: String, limit: Int) -> Extractor[String] { text(validation.Form(limit), name) }
+
+pub fn json[T: Codec]() -> Extractor[T] {
+  extractor(fn(ctx: Context) -> Result[T, Error] {
+    json_body[T](ctx).ok().ok_or(InvalidInput(400, "json", "$"))
+  })
+}
+
+pub fn extension[T](key: LocalKey[T]) -> Extractor[T] {
+  extractor(fn(ctx: Context) -> Result[T, Error] {
+    get_local(ctx.locals, key)?.ok_or(Internal("missing request extension"))
+  })
+}
+
+pub async fn invoke[S, I, O: IntoResponse](ctx: Context, state: S, input: Extractor[I], handler: async fn(S, I) -> Result[O, Error] effects { Async | e }) -> Result[http.Response, Error] effects { Async | e } {
+  let args = input.extract(ctx)?
+  let value = await handler(state, args)?
+  value.into_response()
+}

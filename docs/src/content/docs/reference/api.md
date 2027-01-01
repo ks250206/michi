@@ -13,11 +13,23 @@ description: Michi（v0.2.0）および同梱拡張パッケージ michi_json �
 
 - **コンテキスト・ローカル値・エラー**: `Context`, `Locals`, `LocalKey`, `local_key`, `json_key`, `string_key`, `int_key`, `bool_key`, `set_local`, `get_local`, `Error`, `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `MethodNotAllowed`, `PayloadTooLarge`, `UnprocessableEntity`, `InvalidInput`, `Internal`, `HttpError`, `default_error`, `validate`, `json`, `json_body`, `with_json`
 - **ルーター・ハンドラ・拡張**: `Router`, `router`, `App`, `app`, `dispatch`, `HttpApp`, `Handler`, `SyncHandler`, `Middleware`, `ErrorHandler`, `SocketHandler`, `StreamHandler`, `StreamOutput`, `RouteInfo`, `BodyLimit`, `body_limit`, `Deadline`, `timeout`
+- **型付き入出力と共有状態**　`Extractor`, `extractor`, `invoke`, `IntoResponse`, `into_response`, `StateRouter`, `with_state`
 - **サーバー**: `ServeConfig`, `serve`, `serve_until_signal`, `serve_stream`, `serve_stream_until_signal`, `incoming`, `events`
 - **ミドルウェア・認証・セキュリティ**: `cors`, `logger`, `bearer_auth`, `Verifier`, `rate_limit`, `rate_limit_with_capacity`, `IpRestriction`, `ip_restriction`, `OriginPolicy`, `DynamicCors`, `dynamic_cors`, `SlashMode`, `AddSlash`, `RemoveSlash`, `TrailingSlash`, `trailing_slash`, `JwtKey`, `Hs256Key`, `Ed25519Key`, `Rs256Key`, `Es256Key`, `JwtOptions`, `JwtAuth`, `jwt_auth`, `verified_claims`, `BasicVerifier`, `BasicAuth`, `basic_auth`, `Csrf`, `csrf`, `SecureHeadersOptions`, `SecureHeaders`, `secure_headers`, `secure_headers_with`
 - **入力検証・表現・計測**: `check_input`, `gzip`, `Compression`, `etag`, `Etag`, `PrettyJson`, `pretty_json`, `IdGenerator`, `request_id`, `request_id_with`, `trace_id`, `ServerTiming`, `server_timing`
 
 ---
+
+## `michi.extract`
+
+| 関数 | 抽出する値 |
+| --- | --- |
+| `path`, `query`, `header`, `cookie`, `form` | 指定した名前の必須文字列。フォームにはサイズ上限も指定 |
+| `path_int`, `query_int` | 必須の整数 |
+| `json[T]()` | JSON 本文をデコードした `T` |
+| `extension(key)` | `LocalKey[T]` に対応する値 |
+| `fields(source, decode)` | `validation.Fields` から組み立てた値 |
+| `pair(a, b)` | 2 つの抽出結果のタプル |
 
 ## `michi.router`
 
@@ -108,6 +120,8 @@ pub trait Middleware {
 
 ### `App[T]`・`StreamOutput` メソッドと関数
 
+- `App.on(self, method: String, path: String, handler: T) -> Self`
+- `App.get(self, path: String, handler: T) -> Self` と同じ引数で `post`、`put`、`patch`、`delete`、`head`、`options`、`any` を利用できます。
 - `App.use_mw(self, layer: dyn Middleware + Send + Sync) -> Self`
 - `App.recover_error(self, handler: dyn ErrorHandler + Send + Sync) -> Self`
 - `App.check(self) -> Result[Unit, String]`

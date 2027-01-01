@@ -123,6 +123,18 @@ app.check()?
 
 ## アプリの設定やサービスを型付きで渡す
 
+### Router で State と型付き入出力を使う
+
+`michi.with_state(router, state)` はルート登録時にファクトリへ設定やサービスを渡します。`into_router()` で通常の Router に戻ります。リクエスト処理時には、たとえば次の一行でパスとクエリを抽出し、非同期関数の成功値を HTTP 応答に変換できます。
+
+```shiki
+await michi.invoke(ctx, self.greeting, x.pair(x.path("name"), x.query_int("n")), welcome)
+```
+
+`import michi.extract as x` を使います。入力が不正なときは `welcome` を呼ばず、`recover_error` にエラーを渡します。[型付き入出力のガイド](docs/src/content/docs/guide/typed.md) と [実行例](examples/wasi/src/main.shiki) を参照してください。
+
+### table で State を使う
+
 `michi.table` では、ルートを組み立てた後で `table.with_state(routes, config)` を呼びます。設定の型が `Config`、ルートの型が `Page` なら、戻り値は `table.App[Config, Page]` です。グループやホストの中でも同じ設定が使えます。
 
 ```shiki

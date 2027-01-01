@@ -33,32 +33,40 @@ SHIKI_FRONTEND=stage0 sh examples/dispatch/run.sh
 基本パッケージと [`effects/`](../effects) を同じリビジョンから参照します。[サンプルの shiki.toml](../effects/example/shiki.toml) ではそれぞれを `michi` と `michi_effects` として読み込んでいます。追加の実行時ライブラリは不要です。
 
 ```shiki
-import std.http
 import michi
+import michi.extract as x
 import michi_effects as fx
+import std.http
 
 pub struct Record { pub id: Int }
-struct Read {}
+
+async fn lookup(db: String, id: Int) -> Result[String, michi.Error] effects { Async, Database } {
+  let rows: Result[Array[Record], String] = await Db.query(db, "echo", id)
+  let data = rows.ok().ok_or(michi.Internal("query failed"))?
+  let row = data.get(0).ok_or(michi.NotFound("missing row"))?
+  Ok(row.id.to_string())
+}
+
+struct Read { db: String }
 impl fx.Handler[Database] for Read {
   async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Database } {
-    let rows: Result[Array[Record], String] = await Db.query("sample", "echo", ctx.param_int("id")?)
-    let data = rows.ok().ok_or(michi.Internal("query failed"))?
-    let row = data.get(0).ok_or(michi.NotFound("missing row"))?
-    ctx.text(http.StatusOk, row.id.to_string())
+    await michi.invoke(ctx, self.db, x.path_int("id"), lookup)
   }
 }
 
 async fn example() -> http.Response effects { Async, Clock, Network, Console, Database } {
-  let app = fx.router[Read]().get("/items/:id", Read {}).use_mw(michi.secure_headers())
+  let app = fx.router[Read]().get("/items/:id", Read { db: "sample" }).use_mw(michi.secure_headers())
   await fx.fetch(app, http.get("/items/42"), None)
 }
 ```
+
+`michi.invoke` はパスの `id` を整数に変換できた場合だけ `lookup` を呼びます。成功した文字列は `IntoResponse` で 200 の応答になり、不正な入力は既定で 400 になります。
 
 異なるハンドラーを混在させる場合は、使う追加効果の和集合を型に指定します。[実行例](../effects/example/src/main.shiki) では DB を読む GET、乱数を使う POST、追加効果を使わないヘルスチェックを同じサーバーで処理します。
 
 ```shiki
 let api = fx.router[dyn fx.Handler[Database, Random] + Send + Sync]()
-  .get("/health", Health {}).post("/draw", Draw {}).get("/items/:id", Read {})
+  .get("/health", Health {}).post("/draw", Draw {}).get("/items/:id", Read { db: "sample" })
   .use_mw(michi.secure_headers())
 await fx.serve(server, api, michi.ServeConfig { .. })
 ```
