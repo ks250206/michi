@@ -2,7 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-shiki fmt --check .
+# The optional effects package requires the v0.14.3 parser.
+for dir in src tests examples scripts typed; do shiki fmt --check "$dir"; done
 shiki test
 shiki lint
 # Keep the host interpreter path tested independently of the Stage 2 extension.

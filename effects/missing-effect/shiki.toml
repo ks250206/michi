@@ -1,0 +1,8 @@
+[package]
+name = "missing_router_effect"
+version = "0.1.0"
+edition = "2026"
+
+[dependencies]
+michi = { path = "../.." }
+michi_effects = { path = ".." }

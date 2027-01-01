@@ -63,3 +63,17 @@ async fn handle(route: Route, ctx: michi.Context) -> Result[http.Response, michi
   let timed = api.use_mw(michi.timeout(10, http.empty(504)).unwrap())
   assert (await michi.dispatch(timed, http.get("/v1/slow"), None, handle)).status == 504
 }
+
+@test async fn direct_app_registration() effects { Async, Clock, Console, Network } {
+  let empty = michi.app(table.routes[Route]())
+  let api = empty.get("/get", Reject).post("/post", Reject)
+    .put("/put", Reject).patch("/patch", Reject).delete("/delete", Reject)
+    .head("/head", Reject).options("/options", Reject).any("/any", Reject)
+    .on("COPY", "/custom", Reject)
+  assert api.check().is_ok() && api.get("/get", Reject).check().is_err()
+  assert (await michi.dispatch(empty, http.get("/get"), None, handle)).status == 404
+  for (method, path) in [("GET", "/get"), ("POST", "/post"), ("PUT", "/put"), ("PATCH", "/patch"), ("DELETE", "/delete"), ("HEAD", "/head"), ("OPTIONS", "/options"), ("POST", "/any"), ("COPY", "/custom")] {
+    let response = await michi.dispatch(api, http.request(method, path), None, handle)
+    assert response.status == 403
+  }
+}

@@ -4,6 +4,7 @@
 
 ## 未リリース
 
+- `App[T]` に HTTP メソッド別のルート登録を追加しました。追加パッケージ `michi_effects` では DB や乱数を使うハンドラを直接登録できます（Shiki v0.14.3、Native AOT）。
 - Router で設定やサービスを型付きで渡す `with_state` と、ハンドラの入力と応答を変換する `Extractor`、`IntoResponse`、`invoke` を追加しました。
 
 ## 0.2.0

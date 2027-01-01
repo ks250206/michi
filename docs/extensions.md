@@ -5,6 +5,7 @@
 | 入口 | 使いどころ | コールバックの効果 |
 | --- | --- | --- |
 | `michi.router()` | ルートごとの Handler、グループ別 Middleware、WS、ストリーム | Handler は Async・Clock・Network・Console の範囲 |
+| `michi_effects.router[H]()` | DB や乱数を使うハンドラーを直接登録するバッファ型 HTTP | Handler の型に指定した追加効果。Shiki v0.14.3 の Native AOT で検証 |
 | `table.fetch` / `table.fetch_with_state` | 型付きのルート値や共有設定を使い、アプリ側で処理を制御する | Async とコールバックの追加効果 |
 | `michi.app(routes)` / `michi.dispatch`（実験的） | 型付きのルート値とアプリ共通の Middleware を併用する | Async・Clock・Network・Console とコールバックの追加効果 |
 
@@ -26,6 +27,58 @@ SHIKI_FRONTEND=stage0 sh examples/dispatch/run.sh
 第3引数は信頼できる接続元がある場合だけ `Some(peer)` を指定します。追加効果は呼出側の型とホストのポリシーの両方で許可してください。[負例](../scripts/fixtures/wrong-effect/src/main.shiki) は Random の宣言を省くため型検査に失敗します。
 
 この入口の CI 検証対象はホストインタプリタ上のバッファ済み HTTP です。WS・ストリームは従来の Router、最小の効果で動かす場合は table.fetch を使います。通常 Router の4環境比較と、追加効果を使う新しい入口の試験は別です。
+
+## ハンドラーから DB や乱数を使う
+
+基本パッケージと [`effects/`](../effects) を同じリビジョンから参照します。[サンプルの shiki.toml](../effects/example/shiki.toml) ではそれぞれを `michi` と `michi_effects` として読み込んでいます。追加の実行時ライブラリは不要です。
+
+```shiki
+import michi
+import michi.extract as x
+import michi_effects as fx
+import std.http
+
+pub struct Record { pub id: Int }
+
+async fn lookup(db: String, id: Int) -> Result[String, michi.Error] effects { Async, Database } {
+  let rows: Result[Array[Record], String] = await Db.query(db, "echo", id)
+  let data = rows.ok().ok_or(michi.Internal("query failed"))?
+  let row = data.get(0).ok_or(michi.NotFound("missing row"))?
+  Ok(row.id.to_string())
+}
+
+struct Read { db: String }
+impl fx.Handler[Database] for Read {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Database } {
+    await michi.invoke(ctx, self.db, x.path_int("id"), lookup)
+  }
+}
+
+async fn example() -> http.Response effects { Async, Clock, Network, Console, Database } {
+  let app = fx.router[Read]().get("/items/:id", Read { db: "sample" }).use_mw(michi.secure_headers())
+  await fx.fetch(app, http.get("/items/42"), None)
+}
+```
+
+`michi.invoke` はパスの `id` を整数に変換できた場合だけ `lookup` を呼びます。成功した文字列は `IntoResponse` で 200 の応答になり、不正な入力は既定で 400 になります。
+
+異なるハンドラーを混在させる場合は、使う追加効果の和集合を型に指定します。[実行例](../effects/example/src/main.shiki) では DB を読む GET、乱数を使う POST、追加効果を使わないヘルスチェックを同じサーバーで処理します。
+
+```shiki
+let api = fx.router[dyn fx.Handler[Database, Random] + Send + Sync]()
+  .get("/health", Health {}).post("/draw", Draw {}).get("/items/:id", Read { db: "sample" })
+  .use_mw(michi.secure_headers())
+await fx.serve(server, api, michi.ServeConfig { .. })
+```
+
+- `fx.Handler` の基本効果は Async、Clock、Network、Console です。型に追加した効果は `fx.fetch` と `fx.serve` の呼び出し元にも必要です。DB を使わないルーターには Database を要求しません。ホスト側のアクセス権は引き続きポリシーで許可します。
+- `fx.router[H]()` は `michi.App[H]` を返します。`on`、HTTP メソッド別の登録、`any`、`check`、共通の `use_mw` と `recover_error` が使えます。グループやホストを組み立てる場合は `table.routes[H]()` で作ったテーブルを `michi.app` に渡してから `fx.fetch` または `fx.serve` を呼びます。アプリ側の dispatch 関数や Channel は不要です。
+- `fx.serve` は `std.web.serve_concurrent` と `ServeConfig` を使います。接続元アドレスは取得できません。`fx.fetch` の第 3 引数には信頼できる接続元か `None` を渡してください。
+- 追加効果を指定できるのは `fx.Handler` です。通常の `michi.Handler` や `michi.Middleware` の効果は変わりません。ルートごとのミドルウェア、WebSocket、ストリーミングには通常の Router を使います。
+
+[Shiki v0.14.3](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3) の配布版でリポジトリ直下から `scripts/test_effects.sh` を実行します。Database の宣言漏れを拒否することを調べ、Native AOT で一時 SQLite DB とループバック HTTP を使うテストを実行します。
+
+効果パラメータは Stage 2 専用です。従来のタイムアウト時の非同期後処理を維持するため、拡張だけを別パッケージにしています（[Shiki #1233](https://github.com/ks250206/shiki-lang/issues/1233)）。
 
 ### Linux で SQLite を Native AOT から使う場合
 

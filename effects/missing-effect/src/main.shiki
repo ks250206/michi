@@ -1,0 +1,17 @@
+import std.http
+import michi
+import michi_effects as fx
+
+struct Read {}
+impl fx.Handler[Database] for Read {
+  async fn handle(self: Self, _ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Database } {
+    Ok(http.empty(200))
+  }
+}
+
+// Even when the implementation does no I/O, the trait object's declared
+// effects must reach the application.
+async fn main() effects { Async, Clock, Network, Console } {
+  let app = fx.router[dyn fx.Handler[Database] + Send + Sync]().get("/", Read {})
+  let _ = await fx.fetch(app, http.get("/"), None)
+}

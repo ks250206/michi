@@ -120,6 +120,8 @@ pub trait Middleware {
 
 ### `App[T]`・`StreamOutput` メソッドと関数
 
+- `App.on(self, method: String, path: String, handler: T) -> Self`
+- `App.get(self, path: String, handler: T) -> Self` と同じ引数で `post`、`put`、`patch`、`delete`、`head`、`options`、`any` を利用できます。
 - `App.use_mw(self, layer: dyn Middleware + Send + Sync) -> Self`
 - `App.recover_error(self, handler: dyn ErrorHandler + Send + Sync) -> Self`
 - `App.check(self) -> Result[Unit, String]`

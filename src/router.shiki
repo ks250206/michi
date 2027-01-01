@@ -511,6 +511,17 @@ pub fn app[T](routes: table.Table[T]) -> App[T] {
 }
 
 impl[T] App[T] {
+  pub fn on(self: Self, method: String, path: String, handler: T) -> Self {
+    App { routes: self.routes.on(method, path, handler), ..self }
+  }
+  pub fn get(self: Self, path: String, handler: T) -> Self { self.on("GET", path, handler) }
+  pub fn post(self: Self, path: String, handler: T) -> Self { self.on("POST", path, handler) }
+  pub fn put(self: Self, path: String, handler: T) -> Self { self.on("PUT", path, handler) }
+  pub fn patch(self: Self, path: String, handler: T) -> Self { self.on("PATCH", path, handler) }
+  pub fn delete(self: Self, path: String, handler: T) -> Self { self.on("DELETE", path, handler) }
+  pub fn head(self: Self, path: String, handler: T) -> Self { self.on("HEAD", path, handler) }
+  pub fn options(self: Self, path: String, handler: T) -> Self { self.on("OPTIONS", path, handler) }
+  pub fn any(self: Self, path: String, handler: T) -> Self { self.on("*", path, handler) }
   pub fn check(self: Self) -> Result[Unit, String] { self.routes.check() }
   pub fn use_mw(self: Self, layer: dyn Middleware + Send + Sync) -> Self {
     App { layers: self.layers.push(layer), ..self }

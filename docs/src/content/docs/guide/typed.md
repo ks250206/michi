@@ -5,13 +5,14 @@ description: michi.table による ADT ルーティングと共有状態、追�
 
 標準の `michi.router()` に加えて、Michi は列挙型（ADT）による網羅的ルーティング、追加エフェクト（`Database` / `Random` など）を扱うディスパッチ、Native AOT 向けの型付き JSON ハンドラ登録、契約 JSON からのコード生成を備えています。
 
-## 3 つの入口の使い分け
+## ルートの登録方法を選ぶ
 
 | 入口 | 向いている用途 | ハンドラのエフェクト |
 | --- | --- | --- |
 | `michi.router()` | ルートごとの `Handler`、グループ別 `Middleware`、WebSocket、ストリーム | `Async, Clock, Network, Console` の範囲 |
 | `table.fetch` / `table.fetch_with_state` | `enum` による網羅的 `match`、型付き共有状態 `StateContext[S]`、最小エフェクト | `Async` + 任意の追加エフェクト |
 | `michi.app(routes)` + `michi.dispatch` | `michi.table` の網羅性とアプリ共通 `Middleware`、DB・乱数等の追加エフェクトを併用 | `Async, Clock, Network, Console` + 任意の追加エフェクト |
+| `michi_effects.router[H]()` | ハンドラごとに DB や乱数を使うバッファ型 HTTP（Shiki v0.14.3、Native AOT） | `Async, Clock, Network, Console` + `H` に指定した追加エフェクト |
 
 ## Router で State と型付き入出力を使う
 
@@ -119,6 +120,32 @@ let res = await michi.dispatch(api, req, None, run)
 ```
 
 ハンドラ関数をテーブルに格納せず呼び出し時に渡す設計のため、DB を使うアプリだけが `Database` エフェクトを宣言できます。
+
+## DB や乱数を使うハンドラの直接登録（`michi_effects`）
+
+Shiki v0.14.3 の Native AOT では、[サンプルの依存関係](https://github.com/ks250206/michi/blob/main/effects/example/shiki.toml) のように同じリビジョンの `michi` と `michi_effects` を指定します。`import michi_effects as fx` を追加し、各ハンドラが必要とする効果を `fx.Handler` に指定してください。
+
+```shiki
+struct Read { db: String }
+impl fx.Handler[Database] for Read {
+  async fn handle(self: Self, ctx: michi.Context) -> Result[http.Response, michi.Error] effects { Async, Database } {
+    await michi.invoke(ctx, self.db, x.path_int("id"), lookup)
+  }
+}
+```
+
+[実行例](https://github.com/ks250206/michi/blob/main/effects/example/src/main.shiki) の `lookup` は DB 名と整数を受け取り、SQLite の結果を文字列で返します。`x` は `michi.extract` です。不正な ID はクエリを実行する前に 400 になります。
+
+```shiki
+let api = fx.router[dyn fx.Handler[Database, Random] + Send + Sync]()
+  .get("/items/:id", Read { db: "sample" })
+  .post("/draw", Draw {})
+  .get("/health", Health {})
+  .use_mw(michi.secure_headers())
+let res = await fx.fetch(api, http.get("/items/42"), None)
+```
+
+`fx.fetch` と `fx.serve` の呼び出し元には、ルーターで使う効果の宣言が必要です。ホスト側でも [ポリシー](https://github.com/ks250206/michi/blob/main/effects/example/policy.json) でアクセスを許可してください。追加効果を使えるのはハンドラです。共通のミドルウェアは従来の効果の範囲で動作します。WebSocket とストリーミングには通常の Router を使います。
 
 ## 型付き JSON の直接登録（`michi_json` / Native AOT）
 

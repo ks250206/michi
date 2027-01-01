@@ -1,0 +1,13 @@
+{
+  "listen": ["127.0.0.1:18774"],
+  "network": ["127.0.0.1:18774"],
+  "random": true,
+  "databases": {
+    "sample": {
+      "driver": "sqlite",
+      "path": "data.db",
+      "read_only": true,
+      "statements": {"echo": "SELECT ?1 AS id"}
+    }
+  }
+}
