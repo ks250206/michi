@@ -1,0 +1,33 @@
+module state
+
+import router.{Router, Handler, SyncHandler, Middleware}
+
+// Factories run once, at registration. The ordinary router stores only
+// their Send + Sync results, never a request-specific closure.
+pub struct StateRouter[S] {
+  app: Router,
+  state: S,
+}
+
+pub fn with_state[S: Send + Sync](app: Router, state: S) -> StateRouter[S] {
+  StateRouter { app, state }
+}
+
+impl[S] StateRouter[S] {
+  pub fn on(self: Self, method: String, path: String, build: fn(S) -> dyn Handler + Send + Sync) -> Self {
+    StateRouter { app: self.app.on(method, path, build(self.state)), ..self }
+  }
+  pub fn get(self: Self, path: String, build: fn(S) -> dyn Handler + Send + Sync) -> Self {
+    self.on("GET", path, build)
+  }
+  pub fn post(self: Self, path: String, build: fn(S) -> dyn Handler + Send + Sync) -> Self {
+    self.on("POST", path, build)
+  }
+  pub fn on_sync(self: Self, method: String, path: String, build: fn(S) -> dyn SyncHandler + Send + Sync) -> Self {
+    StateRouter { app: self.app.on_sync_with(method, path, [], build(self.state)), ..self }
+  }
+  pub fn use_mw(self: Self, build: fn(S) -> dyn Middleware + Send + Sync) -> Self {
+    StateRouter { app: self.app.use_mw(build(self.state)), ..self }
+  }
+  pub fn into_router(self: Self) -> Router { self.app }
+}

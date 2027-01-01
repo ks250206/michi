@@ -13,6 +13,7 @@ CASES = [
     ("GET", "/docs/missing", {}, 404, b"No such page"),
     ("POST", "/legacy/item?q=1", {"x-http-method-override": "PATCH"}, 200, b"PATCH /item?q=1"),
     ("GET", "/hello", {}, 200, b"Hello, world"),
+    ("GET", "/welcome/michi?n=2", {}, 200, b"Hello, michi #2"),
     ("GET", "/items/42", {}, 200, b"42"),
     ("POST", "/hello", {}, 405, b""),
     ("GET", "/missing", {}, 404, b"Not Found"),

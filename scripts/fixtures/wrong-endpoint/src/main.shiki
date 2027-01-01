@@ -1,0 +1,12 @@
+import michi
+import michi.extract as x
+import std.http
+
+async fn show(prefix: String, id: Int) -> Result[String, michi.Error] effects { Async } {
+  Ok(prefix + id.to_string())
+}
+
+async fn main() effects { Async } {
+  let ctx = michi.Context { req: http.get("/"), params: [], remote_addr: None, .. }
+  let _ = await michi.invoke(ctx, "id:", x.path("id"), show)
+}
