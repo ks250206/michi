@@ -38,7 +38,7 @@ impl michi.Handler for Counter {
   }
   let short = michi.router().use_mw((await caching.memory(1, 1)).unwrap()).get("/", h)
   let r = await short.fetch(req)
-  let _ = await Task.sleep(5)
+  assert (await Task.sleep(5)).is_ok()
   assert (await short.fetch(req)).body != r.body
 }
 

@@ -9,7 +9,7 @@ impl michi.Handler for Echo {
       return Err(michi.Internal("error"))
     }
     if ctx.req.path == "/slow" {
-      let _ = await Task.sleep(100)
+      match await Task.sleep(100) { Ok(()) => (), Err(_) => () }
     }
     ctx.text(http.StatusOk, michi.trace_id(ctx).unwrap_or("-"))
   }
@@ -58,7 +58,7 @@ impl michi.Handler for Pending {
     defer {
       let _ = await Mutex.with(self.state, fn(s: String) { (s + "closed", ()) })
     }
-    let _ = await Task.sleep(250)
+    match await Task.sleep(250) { Ok(()) => (), Err(_) => () }
     let _ = await Mutex.with(self.state, fn(s: String) { (s + "late", ()) })
     ctx.text(http.StatusOk, "late")
   }

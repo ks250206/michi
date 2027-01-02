@@ -26,7 +26,7 @@ async fn handle(route: Route, ctx: michi.Context) -> Result[http.Response, michi
   match route {
     Reject => Err(michi.Forbidden("denied")),
     Slow => {
-      let _ = await Task.sleep(250)
+      match await Task.sleep(250) { Ok(()) => (), Err(_) => () }
       Ok(http.empty(200))
     },
     Read => {

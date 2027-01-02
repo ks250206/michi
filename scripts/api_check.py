@@ -11,7 +11,7 @@ SNAPSHOT = ROOT / "docs/public-api.json"
 
 def signatures(doc):
     return json.dumps({
-        group: {entry["name"]: entry["signature"] for entry in doc[group]
+        group: {entry.get("qualifiedName", entry["name"]): entry["signature"] for entry in doc[group]
                 if entry["signature"].startswith("pub ")}
         for group in ("types", "functions", "reexports", "constants")
     }, ensure_ascii=False, sort_keys=True, indent=2) + "\n"

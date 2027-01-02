@@ -7,7 +7,7 @@ description: Michi（道）を Shiki プロジェクトに追加し、最小の�
 
 ## 動作環境
 
-- **Shiki v0.14.1** 以降（Edition 2026）
+- **Shiki v0.15.2** 以降（Edition 2026）
 - Native AOT のビルドには C コンパイラが必要です
 - WASI 0.2 の動作確認には Wasmtime 51 または Fermyon Spin 4.4.0 を利用できます
 

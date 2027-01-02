@@ -12,7 +12,7 @@ description: michi.table による ADT ルーティングと共有状態、追�
 | `michi.router()` | ルートごとの `Handler`、グループ別 `Middleware`、WebSocket、ストリーム | `Async, Clock, Network, Console` の範囲 |
 | `table.fetch` / `table.fetch_with_state` | `enum` による網羅的 `match`、型付き共有状態 `StateContext[S]`、最小エフェクト | `Async` + 任意の追加エフェクト |
 | `michi.app(routes)` + `michi.dispatch` | `michi.table` の網羅性とアプリ共通 `Middleware`、DB・乱数等の追加エフェクトを併用 | `Async, Clock, Network, Console` + 任意の追加エフェクト |
-| `michi_effects.router[H]()` | ハンドラごとに DB や乱数を使うバッファ型 HTTP（Shiki v0.14.3、Native AOT） | `Async, Clock, Network, Console` + `H` に指定した追加エフェクト |
+| `michi_effects.router[H]()` | ハンドラごとに DB や乱数を使うバッファ型 HTTP（Shiki v0.15.2、Native AOT） | `Async, Clock, Network, Console` + `H` に指定した追加エフェクト |
 
 ## Router で State と型付き入出力を使う
 
@@ -123,7 +123,7 @@ let res = await michi.dispatch(api, req, None, run)
 
 ## DB や乱数を使うハンドラの直接登録（`michi_effects`）
 
-Shiki v0.14.3 の Native AOT では、[サンプルの依存関係](https://github.com/ks250206/michi/blob/main/effects/example/shiki.toml) のように同じリビジョンの `michi` と `michi_effects` を指定します。`import michi_effects as fx` を追加し、各ハンドラが必要とする効果を `fx.Handler` に指定してください。
+Shiki v0.15.2 の Native AOT では、[サンプルの依存関係](https://github.com/ks250206/michi/blob/main/effects/example/shiki.toml) のように同じリビジョンの `michi` と `michi_effects` を指定します。`import michi_effects as fx` を追加し、各ハンドラが必要とする効果を `fx.Handler` に指定してください。
 
 ```shiki
 struct Read { db: String }

@@ -5,7 +5,7 @@
 | 入口 | 使いどころ | コールバックの効果 |
 | --- | --- | --- |
 | `michi.router()` | ルートごとの Handler、グループ別 Middleware、WS、ストリーム | Handler は Async・Clock・Network・Console の範囲 |
-| `michi_effects.router[H]()` | DB や乱数を使うハンドラーを直接登録するバッファ型 HTTP | Handler の型に指定した追加効果。Shiki v0.14.3 の Native AOT で検証 |
+| `michi_effects.router[H]()` | DB や乱数を使うハンドラーを直接登録するバッファ型 HTTP | Handler の型に指定した追加効果。Shiki v0.15.2 の Native AOT で検証 |
 | `table.fetch` / `table.fetch_with_state` | 型付きのルート値や共有設定を使い、アプリ側で処理を制御する | Async とコールバックの追加効果 |
 | `michi.app(routes)` / `michi.dispatch`（実験的） | 型付きのルート値とアプリ共通の Middleware を併用する | Async・Clock・Network・Console とコールバックの追加効果 |
 
@@ -76,13 +76,13 @@ await fx.serve(server, api, michi.ServeConfig { .. })
 - `fx.serve` は `std.web.serve_concurrent` と `ServeConfig` を使います。接続元アドレスは取得できません。`fx.fetch` の第 3 引数には信頼できる接続元か `None` を渡してください。
 - 追加効果を指定できるのは `fx.Handler` です。通常の `michi.Handler` や `michi.Middleware` の効果は変わりません。ルートごとのミドルウェア、WebSocket、ストリーミングには通常の Router を使います。
 
-[Shiki v0.14.3](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.3) の配布版でリポジトリ直下から `scripts/test_effects.sh` を実行します。Database の宣言漏れを拒否することを調べ、Native AOT で一時 SQLite DB とループバック HTTP を使うテストを実行します。
+[Shiki v0.15.2](https://github.com/ks250206/shiki-lang/releases/tag/v0.15.2) の配布版でリポジトリ直下から `scripts/test_effects.sh` を実行します。Database の宣言漏れを拒否することを調べ、Native AOT で一時 SQLite DB とループバック HTTP を使うテストを実行します。
 
 効果パラメータは Stage 2 専用です。従来のタイムアウト時の非同期後処理を維持するため、拡張だけを別パッケージにしています（[Shiki #1233](https://github.com/ks250206/shiki-lang/issues/1233)）。
 
 ### Linux で SQLite を Native AOT から使う場合
 
-Shiki v0.14.1 の Linux x86_64 配布版では、SQLite を使うバイナリが `Db.query` で異常終了する環境があります。Debian 13（GNU ld 2.44）では michi に依存しない小さなプログラムでも再現しました。[Shiki #1064](https://github.com/ks250206/shiki-lang/issues/1064#issuecomment-8206220049) にあるように、CC 経由で `-Wl,--no-relax` を指定して再ビルドすると、このサンプルは SQLite と乱数の両方で成功しました。上記のインタプリタ実行にはこの指定は不要です。
+Shiki v0.14.1 で報告されていた SQLite ネイティブバイナリの異常終了（[Shiki #1064](https://github.com/ks250206/shiki-lang/issues/1064)）は v0.15.2 で解消済みで、追加のリンカオプションなしで SQLite と乱数の両方が動作します。
 
 ## 拡張の取り決め
 

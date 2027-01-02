@@ -4,13 +4,13 @@
 
 ## 試す
 
-[Shiki v0.14.1](https://github.com/ks250206/shiki-lang/releases/tag/v0.14.1) と Edition 2026 を使用します。リリースの CLI には、Native AOT と WASI のビルドに必要なファイルも入っています。
+[Shiki v0.15.2](https://github.com/ks250206/shiki-lang/releases/tag/v0.15.2) と Edition 2026 を使用します。リリースの CLI には、Native AOT と WASI のビルドに必要なファイルも入っています。
 
 ```sh
 # Linux x86_64 の例。ほかの OS の CLI はリリースのページにあります。
-curl -LO https://github.com/ks250206/shiki-lang/releases/download/v0.14.1/shiki-0.14.1-x86_64-unknown-linux-gnu.zip
-unzip shiki-0.14.1-x86_64-unknown-linux-gnu.zip
-export PATH="$PWD/shiki-0.14.1-x86_64-unknown-linux-gnu:$PATH"
+curl -LO https://github.com/ks250206/shiki-lang/releases/download/v0.15.2/shiki-0.15.2-x86_64-unknown-linux-gnu.zip
+unzip shiki-0.15.2-x86_64-unknown-linux-gnu.zip
+export PATH="$PWD/shiki-0.15.2-x86_64-unknown-linux-gnu:$PATH"
 shiki test
 (cd examples/loopback && shiki run --policy policy.json)
 cd examples/api
@@ -29,7 +29,7 @@ curl -i --json '{}' http://127.0.0.1:8763/v1/messages
 
 ## DB や乱数を使うハンドラー
 
-[追加パッケージ `michi_effects`](docs/extensions.md#ハンドラーから-db-や乱数を使う) を使うと、`impl fx.Handler[Database] for Read` の中から直接 `Db.query` を呼べます。Shiki v0.14.3 の Native AOT 用です。従来の `michi.router()` と基本パッケージは v0.14.1 のまま利用できます。
+[追加パッケージ `michi_effects`](docs/extensions.md#ハンドラーから-db-や乱数を使う) を使うと、`impl fx.Handler[Database] for Read` の中から直接 `Db.query` を呼べます。Shiki v0.15.2 の Native AOT で検証しています。従来の `michi.router()` と基本パッケージも引き続き利用できます。
 
 ## ルートを作る
 

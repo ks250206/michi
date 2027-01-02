@@ -92,7 +92,7 @@ impl michi.SyncHandler for Label {
   assert routes.check().is_ok()
   assert routes.on("GET", "/:id{more}", 17).check().is_err()
   let mut segment = "a"
-  for i in 0..<12 { segment = segment + segment }
+  for _ in 0..<12 { segment = segment + segment }
   assert routes.on("GET", "/other/:id{" + segment + "}", 0).check().is_err()
   // Sixteen failures at 4096 bytes fit exactly. One extra byte per
   // candidate must not silently route to the unconstrained fallback.

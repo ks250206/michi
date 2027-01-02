@@ -1,7 +1,6 @@
 import michi
 import michi.context
 import std.http
-import std.bytes
 
 struct Token {}
 impl michi.Verifier for Token {
@@ -12,7 +11,7 @@ impl michi.Verifier for Token {
 
 struct Stamp { name: String }
 impl michi.Middleware for Stamp {
-  async fn after(self: Self, ctx: michi.Context, res: http.Response, elapsed_ns: Int) -> http.Response effects { Async } {
+  async fn after(self: Self, _ctx: michi.Context, res: http.Response, _elapsed_ns: Int) -> http.Response effects { Async } {
     res.with_header("x-stamp", self.name)
   }
 }
