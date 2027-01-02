@@ -9,15 +9,15 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISIONS = {
-    "kensa": "2b01c38ccba37c76d56241f3348d01b8eff2c96a",
-    "keiyaku": "5810ea7df360a79122f45a6de4206c52ba91272c",
-    "shazo": "054fafabeddf2ee058605e733efaf339f983ddaa",
-    "sekisho": "c1d305e2888dff8c22ac76956bdc01d0f92e5679",
-    "tehai": "62e5581ca8ff4ea906b1b22e1a765ef6aa1ee8a0",
-    "hikyaku": "e2e2a7d35395329c06434f150a773ee18135c1dc",
-    "kura": "249e9f73a0b99465c7498f601e94ea3f27843c78",
-    "shiki-ext": "139d903879975ee970a5f82ebf2e3b7859e6b712",
-    "shiki-examples": "5d13193b6b39b6fe95342978a96d413dda8b9b0b",
+    "kensa": "88fca21072e3f5e7cae73b3e76b84921fc6dabcd",
+    "keiyaku": "c6cb6f657767ce37810b421d979604c74ff23aee",
+    "shazo": "36f38d85d0b0634cd8fa2b896e724dce74cdd762",
+    "sekisho": "1ce56025725f35a676218baac9a9ef6c5d631786",
+    "tehai": "ab002e5539641066f3dbfe5806f7714a58c070f4",
+    "hikyaku": "03566e09b7b4ff44fb8bae261006d466ab3d15e3",
+    "kura": "e0c12d864525cc9b82527a42cf9cacf43c049a2a",
+    "shiki-ext": "8ea44925e4ab95fea73411e8a1f31b406c1140dd",
+    "shiki-examples": "ffa67fe8171609075eff91ac0e37d7f22c9e72a1",
 }
 
 
